@@ -21,7 +21,7 @@ If you have Surek v1 installed, remove it first:
 ```bash
 npm uninstall -g surek
 # or
-sudo uninstall -g surek
+sudo npm uninstall -g surek
 ```
 
 Then install v2:
