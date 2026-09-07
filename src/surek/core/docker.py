@@ -324,8 +324,31 @@ def run_docker_compose(
         raise DockerError(f"Docker Compose command failed: {error_msg}") from e
 
 
-# Busybox image used to delete paths the calling user has no permission to touch
-CLEANUP_IMAGE = "alpine:3"
+# Minimal image used to act on paths as root, via the Docker daemon
+HELPER_IMAGE = "alpine:3"
+
+
+def _run_helper(command: list[str], mounts: dict[str, str], what: str) -> None:
+    """Run a command as root in a throwaway container.
+
+    Args:
+        command: Command to run inside the container.
+        mounts: Host path -> container path, all mounted read-write.
+        what: Short description used in the error message.
+
+    Raises:
+        DockerError: If the container fails.
+    """
+    client = get_docker_client()
+    try:
+        client.containers.run(
+            HELPER_IMAGE,
+            command,
+            volumes={host: {"bind": target, "mode": "rw"} for host, target in mounts.items()},
+            remove=True,
+        )
+    except DockerException as e:
+        raise DockerError(f"Failed to {what}: {e}") from e
 
 
 def remove_managed_path(path: Path) -> None:
@@ -361,19 +384,74 @@ def remove_managed_path(path: Path) -> None:
             f"Refusing to remove '{resolved}': outside the Surek data directory {data_dir}"
         )
 
-    print_dim(f"Removing {resolved.name} via {CLEANUP_IMAGE} (owned by another user)")
+    print_dim(f"Removing {resolved.name} via {HELPER_IMAGE} (owned by another user)")
 
-    client = get_docker_client()
     try:
-        client.containers.run(
-            CLEANUP_IMAGE,
+        _run_helper(
             ["rm", "-rf", f"/target/{resolved.name}"],
-            volumes={str(resolved.parent): {"bind": "/target", "mode": "rw"}},
-            remove=True,
+            {str(resolved.parent): "/target"},
+            f"remove '{resolved}'",
         )
-    except DockerException as e:
+    except DockerError as e:
+        raise DockerError(f"{e}\nRemove it manually with: sudo rm -rf {resolved}") from e
+
+
+def extract_archive(archive_path: Path, target_dir: Path) -> None:
+    """Extract a tar.gz, keeping the file ownership recorded in the archive.
+
+    tar only restores ownership when it runs as root; as any other user it silently
+    assigns every file to the caller. Volume data belongs to the UIDs its containers
+    run as, so flattening it leaves services unable to read their own files after a
+    restore. Extraction therefore happens as root inside a container.
+
+    Args:
+        archive_path: The .tar.gz to extract.
+        target_dir: Directory to extract into, created if missing.
+
+    Raises:
+        DockerError: If extraction fails.
+    """
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    _run_helper(
+        ["tar", "-xzf", f"/archive/{archive_path.name}", "-C", "/target"],
+        {str(archive_path.parent): "/archive", str(target_dir): "/target"},
+        f"extract '{archive_path.name}'",
+    )
+
+
+def move_managed_path(src: Path, dst: Path) -> None:
+    """Move a directory into surek-data, preserving ownership.
+
+    shutil.move only keeps ownership when it can rename within one filesystem;
+    across mounts it falls back to copying as the calling user, which flattens the
+    UIDs the way a non-root tar extraction does. Moving as root avoids both that and
+    the permission errors from reading container-owned files.
+
+    Args:
+        src: Directory to move.
+        dst: Destination path. Must live under the Surek data directory.
+
+    Raises:
+        DockerError: If dst is outside surek-data, or the move fails.
+    """
+    data_dir = get_data_dir().resolve()
+    resolved_dst = dst.resolve()
+
+    if resolved_dst == data_dir or not resolved_dst.is_relative_to(data_dir):
         raise DockerError(
-            f"Failed to remove '{resolved}'. It is owned by another user and the "
-            f"cleanup container could not run: {e}\n"
-            f"Remove it manually with: sudo rm -rf {resolved}"
-        ) from e
+            f"Refusing to move into '{resolved_dst}': outside the Surek data directory {data_dir}"
+        )
+
+    # `mv` moves into a directory that already exists rather than replacing it, which
+    # would silently bury the volume one level deeper than the service looks for it.
+    if resolved_dst.exists():
+        raise DockerError(f"Refusing to move into '{resolved_dst}': it already exists")
+
+    resolved_dst.parent.mkdir(parents=True, exist_ok=True)
+
+    _run_helper(
+        ["mv", f"/src/{src.name}", f"/dst/{resolved_dst.name}"],
+        {str(src.parent): "/src", str(resolved_dst.parent): "/dst"},
+        f"move '{src.name}' into {resolved_dst.parent}",
+    )

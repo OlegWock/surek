@@ -573,6 +573,12 @@ which leaves the password in shell history and process listings.
 same time, so a restore needs several times the archive size free. It uses
 `backup.temp_dir` when set, otherwise the system temp directory.
 
+**File ownership:** volume data belongs to the UIDs its containers run as, not to the user
+running Surek. `tar` only restores ownership when it runs as root, and moving across
+filesystems copies as the calling user, so both steps happen in a container. Restored
+volumes therefore keep the ownership recorded in the archive; without this a restore would
+leave every service unable to read its own files.
+
 ---
 
 ## TUI Features

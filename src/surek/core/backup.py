@@ -8,8 +8,9 @@ from typing import Literal
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
+from surek.core.docker import extract_archive
 from surek.core.stacks import SYSTEM_STACK_NAME
-from surek.exceptions import BackupError
+from surek.exceptions import BackupError, SurekError
 from surek.models.config import BackupConfig
 from surek.utils.logging import console, print_dim, run_command
 
@@ -171,6 +172,9 @@ def decrypt_and_extract_backup(
     two of (encrypted archive, plaintext archive, extracted tree) ever exist at
     once. These are large enough for that to decide whether a restore fits on disk.
 
+    Extraction runs through Docker so the archive's file ownership survives; see
+    extract_archive.
+
     Args:
         backup_path: Path to the downloaded backup. Removed once decrypted.
         password: GPG password, needed only for `.gpg` archives.
@@ -214,10 +218,9 @@ def decrypt_and_extract_backup(
     else:
         archive_path = backup_path
 
-    target_dir.mkdir(parents=True, exist_ok=True)
     try:
-        run_command(["tar", "-xzf", str(archive_path), "-C", str(target_dir)], capture_output=True)
-    except Exception as e:
+        extract_archive(archive_path, target_dir)
+    except SurekError as e:
         raise BackupError(f"Failed to extract backup: {e}") from e
 
     if is_encrypted:
