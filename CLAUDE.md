@@ -48,6 +48,7 @@ When `surek deploy <stack>` runs:
    - Add `surek` network to all services
    - Convert named volumes to bind mounts for backup support
    - Add Caddy labels for reverse proxy routing
+   - Apply default log rotation
 4. Write transformed file as `docker-compose.surek.yml`
 5. Run `docker compose up -d --build`
 

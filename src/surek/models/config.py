@@ -1,6 +1,29 @@
 """Pydantic models for main Surek configuration (surek.yml)."""
 
+import re
+
 from pydantic import BaseModel, Field, field_validator, model_validator
+
+MAX_SIZE_PATTERN = re.compile(r"^\d+[kmg]$", re.IGNORECASE)
+
+
+class LogRotationConfig(BaseModel):
+    """Default log rotation for services that don't configure logging themselves."""
+
+    enabled: bool = True
+    driver: str = "json-file"
+    max_size: str = Field(default="10m", description="Size per log file, e.g. '10m'")
+    max_file: int = Field(default=3, ge=1, description="Number of log files to keep")
+
+    @field_validator("max_size")
+    @classmethod
+    def validate_max_size(cls, v: str) -> str:
+        """Reject sizes Docker would refuse, which would fail every container at start."""
+        if not MAX_SIZE_PATTERN.match(v):
+            raise ValueError(
+                f"log_rotation.max_size must be a number followed by k, m or g, got '{v}'"
+            )
+        return v
 
 
 class BackupConfig(BaseModel):
@@ -49,6 +72,7 @@ class SurekConfig(BaseModel):
     backup: BackupConfig | None = None
     github: GitHubConfig | None = None
     system_services: SystemServicesConfig = Field(default_factory=SystemServicesConfig)
+    log_rotation: LogRotationConfig = Field(default_factory=LogRotationConfig)
 
     # Parsed from default_auth (set by validator)
     default_user: str = ""

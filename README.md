@@ -157,6 +157,13 @@ github:
 system_services:
   portainer: true
   netdata: true
+
+# Optional: default log rotation for services that don't set their own
+log_rotation:
+  enabled: true
+  driver: json-file
+  max_size: 10m
+  max_file: 3
 ```
 
 ### Stack Config (`stacks/<name>/surek.stack.yml`)

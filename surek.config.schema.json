@@ -69,6 +69,36 @@
       "title": "GitHubConfig",
       "type": "object"
     },
+    "LogRotationConfig": {
+      "description": "Default log rotation for services that don't configure logging themselves.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "driver": {
+          "default": "json-file",
+          "title": "Driver",
+          "type": "string"
+        },
+        "max_size": {
+          "default": "10m",
+          "description": "Size per log file, e.g. '10m'",
+          "title": "Max Size",
+          "type": "string"
+        },
+        "max_file": {
+          "default": 3,
+          "description": "Number of log files to keep",
+          "minimum": 1,
+          "title": "Max File",
+          "type": "integer"
+        }
+      },
+      "title": "LogRotationConfig",
+      "type": "object"
+    },
     "SystemServicesConfig": {
       "description": "Control which system services are enabled.",
       "properties": {
@@ -123,6 +153,9 @@
     },
     "system_services": {
       "$ref": "#/$defs/SystemServicesConfig"
+    },
+    "log_rotation": {
+      "$ref": "#/$defs/LogRotationConfig"
     },
     "default_user": {
       "default": "",

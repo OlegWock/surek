@@ -65,7 +65,9 @@ def transform_compose_file(
     2. Convert volumes to bind mounts for backup
     3. Add Caddy labels for public endpoints
     4. Inject environment variables
-    5. Connect all services to the Surek network
+    5. Create volume directories
+    6. Connect all services to the Surek network
+    7. Apply default log rotation
 
     Args:
         spec: The original compose specification.
@@ -196,6 +198,24 @@ def transform_compose_file(
                 # networks is a dict
                 if SUREK_NETWORK not in service["networks"]:
                     service["networks"][SUREK_NETWORK] = None
+
+    # 7. Log rotation - Docker keeps json-file logs forever by default, so a long-lived
+    # container can quietly grow its log until the disk fills. Services that configure
+    # their own logging are left alone.
+    log_rotation = surek_config.log_rotation
+    if log_rotation.enabled and "services" in spec:
+        for _service_name, service in spec["services"].items():
+            if "logging" in service:
+                continue
+
+            service["logging"] = {
+                "driver": log_rotation.driver,
+                "options": {
+                    "max-size": log_rotation.max_size,
+                    # Docker rejects non-string log options
+                    "max-file": str(log_rotation.max_file),
+                },
+            }
 
     return spec
 

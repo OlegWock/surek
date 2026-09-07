@@ -118,6 +118,13 @@ github:
 system_services:
   portainer: true   # Enable Portainer container management UI
   netdata: true     # Enable Netdata server monitoring
+
+# Optional: default log rotation (applied to services with no `logging` of their own)
+log_rotation:
+  enabled: true       # Set false to leave logging untouched
+  driver: json-file   # Log driver to apply
+  max_size: 10m       # Size per log file (number followed by k, m or g)
+  max_file: 3         # Files to keep, so the default caps a service at 30m
 ```
 
 **Validation Rules:**
@@ -125,6 +132,16 @@ system_services:
 - Neither username nor password can be empty
 - Environment variables are expanded: `${VAR}` or `${VAR:-default}`
 - `backup.temp_dir` must be an absolute path
+- `log_rotation.max_size` must be a number followed by `k`, `m` or `g`; `max_file` at least 1
+
+**Log rotation (`log_rotation`):**
+
+Docker's `json-file` driver keeps logs forever by default, so a long-lived container can
+grow its log until the disk fills. Surek applies rotation to every service that does not
+declare `logging` itself; declaring it in a stack's compose file opts that service out.
+
+Compose settings only take effect when a container is recreated, so existing containers
+keep their current logging until the stack is redeployed.
 
 **Backup encryption (`backup.password`):**
 
