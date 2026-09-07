@@ -22,6 +22,19 @@
         "s3_secret_key": {
           "title": "S3 Secret Key",
           "type": "string"
+        },
+        "temp_dir": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Host path to use as backup scratch space instead of the container's /tmp",
+          "title": "Temp Dir"
         }
       },
       "required": [
@@ -46,49 +59,6 @@
         "pat"
       ],
       "title": "GitHubConfig",
-      "type": "object"
-    },
-    "NotificationConfig": {
-      "description": "Notification settings for backup failures.\n\nNOTE: In v2.0, notifications are tracked but not sent. The configuration\nis accepted for forward compatibility. Actual notification delivery\n(webhook, email, Telegram) will be implemented in a future release.",
-      "properties": {
-        "webhook_url": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Webhook Url"
-        },
-        "email": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Email"
-        },
-        "telegram_chat_id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Telegram Chat Id"
-        }
-      },
-      "title": "NotificationConfig",
       "type": "object"
     },
     "SystemServicesConfig": {
@@ -136,17 +106,6 @@
       "anyOf": [
         {
           "$ref": "#/$defs/GitHubConfig"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null
-    },
-    "notifications": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/NotificationConfig"
         },
         {
           "type": "null"

@@ -227,6 +227,15 @@ def transform_system_compose(
     if not config.system_services.netdata and "services" in spec:
         spec["services"].pop("netdata", None)
 
+    # The backup container stages the archive in /tmp before uploading, and encryption
+    # writes a second full copy alongside it, so this needs room for twice the archive
+    # size. Redirecting it keeps that off the disk holding the live volumes.
+    if config.backup and config.backup.temp_dir and "services" in spec:
+        backup_service = spec["services"].get("backup")
+        if backup_service is not None:
+            volumes = backup_service.setdefault("volumes", [])
+            volumes.append(f"{config.backup.temp_dir}:/tmp")
+
     return spec
 
 

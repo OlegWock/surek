@@ -108,6 +108,7 @@ backup:
   s3_bucket: my-backups              # S3 bucket name
   s3_access_key: AKIAIOSFODNN7EXAMPLE
   s3_secret_key: wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+  temp_dir: /mnt/backup-tmp          # Host dir for backup scratch space (see below)
 
 # Optional: GitHub access for private repositories
 github:
@@ -123,6 +124,18 @@ system_services:
 - `default_auth` must be in `user:password` format with exactly one colon
 - Neither username nor password can be empty
 - Environment variables are expanded: `${VAR}` or `${VAR:-default}`
+- `backup.temp_dir` must be an absolute path
+
+**Backup scratch space (`backup.temp_dir`):**
+
+The backup container writes the archive to its `/tmp` before uploading, then writes a
+second encrypted copy alongside it. It therefore needs free space for roughly **twice**
+the size of all backed-up volumes. By default this comes out of the container's writable
+layer, i.e. the same disk holding the live volumes — so a large backup set can fill the
+disk and take running services down with it.
+
+Set `temp_dir` to a path on a separate mount to move that scratch space off the main disk.
+It is bind-mounted over the backup container's `/tmp`.
 
 ### Stack Configuration (`stacks/<name>/surek.stack.yml`)
 

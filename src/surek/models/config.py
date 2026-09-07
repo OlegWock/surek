@@ -11,6 +11,18 @@ class BackupConfig(BaseModel):
     s3_bucket: str
     s3_access_key: str
     s3_secret_key: str
+    temp_dir: str | None = Field(
+        default=None,
+        description="Host path to use as backup scratch space instead of the container's /tmp",
+    )
+
+    @field_validator("temp_dir")
+    @classmethod
+    def validate_temp_dir(cls, v: str | None) -> str | None:
+        """Require an absolute path, since Compose resolves relative binds against the project dir."""
+        if v is not None and not v.startswith("/"):
+            raise ValueError(f"backup.temp_dir must be an absolute path, got '{v}'")
+        return v
 
 
 class GitHubConfig(BaseModel):

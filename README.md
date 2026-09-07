@@ -145,6 +145,8 @@ backup:
   s3_bucket: my-backups
   s3_access_key: ${AWS_ACCESS_KEY}
   s3_secret_key: ${AWS_SECRET_KEY}
+  # Optional: host path for backup scratch space (absolute path)
+  temp_dir: /mnt/backup-tmp
 
 # Optional: GitHub access for private repos
 github:
