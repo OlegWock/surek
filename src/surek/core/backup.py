@@ -167,8 +167,12 @@ def decrypt_and_extract_backup(
     config, so archives taken while encryption was enabled stay restorable after
     it is turned off.
 
+    An encrypted source file is deleted as soon as it has been decrypted, so only
+    two of (encrypted archive, plaintext archive, extracted tree) ever exist at
+    once. These are large enough for that to decide whether a restore fits on disk.
+
     Args:
-        backup_path: Path to the downloaded backup.
+        backup_path: Path to the downloaded backup. Removed once decrypted.
         password: GPG password, needed only for `.gpg` archives.
         target_dir: Directory to extract to.
 
@@ -205,6 +209,8 @@ def decrypt_and_extract_backup(
             run_command(gpg_cmd, capture_output=True, silent=True)
         except Exception as e:
             raise BackupError(f"Failed to decrypt backup: {e}") from e
+
+        backup_path.unlink()
     else:
         archive_path = backup_path
 

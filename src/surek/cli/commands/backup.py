@@ -122,6 +122,11 @@ def restore_backup(
     backup_id: str | None = typer.Option(None, "--id", help="Backup filename to restore"),
     stack: str | None = typer.Option(None, "--stack", help="Stack to restore"),
     volume: str | None = typer.Option(None, "--volume", help="Specific volume to restore"),
+    password: str | None = typer.Option(
+        None,
+        "--password",
+        help="Decryption password, overriding backup.password (prompted for if needed)",
+    ),
 ) -> None:
     """Restore volumes from a backup."""
     try:
@@ -159,6 +164,22 @@ def restore_backup(
 
         console.print(f"\nRestoring from backup: {backup_id}", highlight=False)
 
+        restore_password = password or config.backup.password
+        if backup_id.endswith(".gpg") and not restore_password:
+            console.print(
+                f"\nBackup '{backup_id}' is encrypted and no password is configured "
+                "in surek.yml."
+            )
+            restore_password = Prompt.ask("Backup encryption password", password=True)
+            if not restore_password:
+                console.print("[red]A password is required to restore this backup[/red]")
+                raise typer.Exit(1)
+
+        temp_root = config.backup.temp_dir
+        if temp_root is not None and not Path(temp_root).is_dir():
+            console.print(f"[red]backup.temp_dir '{temp_root}' does not exist[/red]")
+            raise typer.Exit(1)
+
         if not Confirm.ask("This will stop affected stacks. Continue?", default=False):
             console.print("[yellow]Aborted[/yellow]")
             raise typer.Exit(0)
@@ -176,80 +197,85 @@ def restore_backup(
             except Exception:
                 return False
 
-        if stack:
-            console.print(f"Stopping stack {stack}...")
-            stack_info = get_stack_by_name(stack)
-            if stack_info.config and is_stack_running(stack):
-                stop_stack(stack_info.config, silent=True)
-                stopped_stacks.append(stack)
-        else:
-            console.print("Stopping all stacks...")
+        try:
+            if stack:
+                console.print(f"Stopping stack {stack}...")
+                stack_info = get_stack_by_name(stack)
+                if stack_info.config and is_stack_running(stack):
+                    stop_stack(stack_info.config, silent=True)
+                    stopped_stacks.append(stack)
+            else:
+                console.print("Stopping all stacks...")
 
-            try:
-                system_dir = get_system_dir()
-                system_config = load_stack_config(system_dir / "surek.stack.yml")
-                if is_stack_running(system_config.name):
-                    stop_stack(system_config, silent=True)
-                    stopped_stacks.append("system")
-            except SurekError:
-                pass
+                try:
+                    system_dir = get_system_dir()
+                    system_config = load_stack_config(system_dir / "surek.stack.yml")
+                    if is_stack_running(system_config.name):
+                        stop_stack(system_config, silent=True)
+                        stopped_stacks.append("system")
+                except SurekError:
+                    pass
 
-            try:
-                for s in get_available_stacks():
-                    if s.valid and s.config and is_stack_running(s.config.name):
-                        stop_stack(s.config, silent=True)
-                        stopped_stacks.append(s.config.name)
-            except SurekError:
-                pass
+                try:
+                    for s in get_available_stacks():
+                        if s.valid and s.config and is_stack_running(s.config.name):
+                            stop_stack(s.config, silent=True)
+                            stopped_stacks.append(s.config.name)
+                except SurekError:
+                    pass
 
-        with tempfile.TemporaryDirectory() as temp_dir:
-            temp_path = Path(temp_dir)
-            backup_path = temp_path / backup_id
+            with tempfile.TemporaryDirectory(dir=temp_root) as temp_dir:
+                temp_path = Path(temp_dir)
+                backup_path = temp_path / backup_id
 
-            console.print(f"Downloading backup {backup_id}...", highlight=False)
-            download_backup(config.backup, backup_id, backup_path)
+                console.print(f"Downloading backup {backup_id}...", highlight=False)
+                download_backup(config.backup, backup_id, backup_path)
 
-            console.print("Decrypting and extracting...")
-            extract_dir = temp_path / "extracted"
-            decrypt_and_extract_backup(backup_path, config.backup.password, extract_dir)
+                console.print("Decrypting and extracting...")
+                extract_dir = temp_path / "extracted"
+                decrypt_and_extract_backup(backup_path, restore_password, extract_dir)
 
-            # Restore volumes
-            volumes_dir = get_data_dir() / "volumes"
-            backup_volumes = extract_dir / "backup"  # docker-volume-backup structure
+                # Restore volumes
+                volumes_dir = get_data_dir() / "volumes"
+                backup_volumes = extract_dir / "backup"  # docker-volume-backup structure
 
-            if backup_volumes.exists():
-                for stack_dir in backup_volumes.iterdir():
-                    if stack and stack_dir.name != stack:
-                        continue
-
-                    target_stack_dir = volumes_dir / stack_dir.name
-                    target_stack_dir.mkdir(parents=True, exist_ok=True)
-
-                    for volume_dir in stack_dir.iterdir():
-                        if volume and volume_dir.name != volume:
+                if backup_volumes.exists():
+                    for stack_dir in backup_volumes.iterdir():
+                        if stack and stack_dir.name != stack:
                             continue
 
-                        target_volume_dir = target_stack_dir / volume_dir.name
-                        console.print(f"  Restoring {stack_dir.name}/{volume_dir.name}...")
+                        target_stack_dir = volumes_dir / stack_dir.name
+                        target_stack_dir.mkdir(parents=True, exist_ok=True)
 
-                        if target_volume_dir.exists():
-                            shutil.rmtree(target_volume_dir)
-                        shutil.move(volume_dir, target_volume_dir)
+                        for volume_dir in stack_dir.iterdir():
+                            if volume and volume_dir.name != volume:
+                                continue
 
-        # Restart stopped stacks
-        console.print("\nRestarting stacks...")
-        for stack_name in stopped_stacks:
-            try:
-                if stack_name == "system":
-                    ensure_surek_network()
-                    deploy_system_stack(config)
-                else:
-                    stack_info = get_stack_by_name(stack_name)
-                    if stack_info.config:
-                        start_stack(stack_info.config)
-                console.print(f"  Started {stack_name}")
-            except SurekError as e:
-                console.print(f"  [yellow]Failed to start {stack_name}: {e}[/yellow]")
+                            target_volume_dir = target_stack_dir / volume_dir.name
+                            console.print(f"  Restoring {stack_dir.name}/{volume_dir.name}...")
+
+                            if target_volume_dir.exists():
+                                shutil.rmtree(target_volume_dir)
+                            shutil.move(volume_dir, target_volume_dir)
+        finally:
+            # Runs on failure too. A restore that dies partway (bad password, S3 error,
+            # full disk) would otherwise leave every stack stopped, including Caddy.
+            if stopped_stacks:
+                console.print("\nRestarting stacks...")
+                for stack_name in stopped_stacks:
+                    try:
+                        if stack_name == "system":
+                            ensure_surek_network()
+                            deploy_system_stack(config)
+                        else:
+                            stack_info = get_stack_by_name(stack_name)
+                            if stack_info.config:
+                                start_stack(stack_info.config)
+                        console.print(f"  Started {stack_name}")
+                    except Exception as e:
+                        # Caught broadly on purpose: an error escaping here would replace
+                        # the restore failure being propagated with a confusing one.
+                        console.print(f"  [yellow]Failed to start {stack_name}: {e}[/yellow]")
 
         console.print("\n[green]Restore completed.[/green]")
 
