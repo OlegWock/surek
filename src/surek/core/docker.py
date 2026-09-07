@@ -1,5 +1,6 @@
 """Docker client wrapper and utilities."""
 
+import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -11,6 +12,7 @@ from docker.errors import DockerException
 
 from surek.exceptions import DockerError
 from surek.utils.logging import console, print_dim
+from surek.utils.paths import get_data_dir
 
 # Docker network and labels
 SUREK_NETWORK = "surek"
@@ -320,3 +322,58 @@ def run_docker_compose(
     except subprocess.CalledProcessError as e:
         error_msg = e.stderr if e.stderr else f"Command exited with code {e.returncode}"
         raise DockerError(f"Docker Compose command failed: {error_msg}") from e
+
+
+# Busybox image used to delete paths the calling user has no permission to touch
+CLEANUP_IMAGE = "alpine:3"
+
+
+def remove_managed_path(path: Path) -> None:
+    """Delete a path under surek-data, using a container if the local user cannot.
+
+    Containers write volume data as their own UIDs, creating directories Surek has
+    no permission to traverse or unlink. Deleting an entry needs write access on its
+    parent directory, so no amount of care in Python gets around it. The Docker
+    daemon runs as root, so a throwaway container can remove what we cannot. This is
+    not extra privilege: access to the Docker socket is already root-equivalent.
+
+    Args:
+        path: Directory to remove. Must live under the Surek data directory.
+
+    Raises:
+        DockerError: If the path is outside surek-data, or removal fails.
+    """
+    if not path.exists():
+        return
+
+    try:
+        shutil.rmtree(path)
+        return
+    except PermissionError:
+        pass
+
+    # Guard before handing a path to `rm -rf` running as root
+    data_dir = get_data_dir().resolve()
+    resolved = path.resolve()
+
+    if resolved == data_dir or not resolved.is_relative_to(data_dir):
+        raise DockerError(
+            f"Refusing to remove '{resolved}': outside the Surek data directory {data_dir}"
+        )
+
+    print_dim(f"Removing {resolved.name} via {CLEANUP_IMAGE} (owned by another user)")
+
+    client = get_docker_client()
+    try:
+        client.containers.run(
+            CLEANUP_IMAGE,
+            ["rm", "-rf", f"/target/{resolved.name}"],
+            volumes={str(resolved.parent): {"bind": "/target", "mode": "rw"}},
+            remove=True,
+        )
+    except DockerException as e:
+        raise DockerError(
+            f"Failed to remove '{resolved}'. It is owned by another user and the "
+            f"cleanup container could not run: {e}\n"
+            f"Remove it manually with: sudo rm -rf {resolved}"
+        ) from e

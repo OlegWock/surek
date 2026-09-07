@@ -474,8 +474,14 @@ surek reset <stack_name> [--force/-f]
 
 **What it does:**
 1. Stops all containers (with `docker compose stop`)
-2. Removes project directory (`surek-data/projects/<stack>/`)
-3. Removes volume data (`surek-data/volumes/<stack>/`)
+2. Removes volume data (`surek-data/volumes/<stack>/`)
+3. Removes project directory (`surek-data/projects/<stack>/`)
+
+Volume data is written by containers under their own UIDs, so Surek often cannot delete it
+directly. Where that happens it removes the path through a short-lived `alpine:3` container
+instead, since the Docker daemon runs as root. No `sudo` is needed, and this is not extra
+privilege — access to the Docker socket is already root-equivalent. The same applies to
+`surek prune --volumes` and to volumes replaced during `surek backup restore`.
 4. **WARNING**: This deletes all data and cannot be undone
 
 #### `surek prune`

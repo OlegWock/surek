@@ -18,7 +18,7 @@ from surek.core.backup import (
 )
 from surek.core.config import load_config, load_stack_config
 from surek.core.deploy import deploy_system_stack, start_stack, stop_stack
-from surek.core.docker import ensure_surek_network
+from surek.core.docker import ensure_surek_network, remove_managed_path
 from surek.core.stacks import get_available_stacks, get_stack_by_name
 from surek.exceptions import BackupError, SurekError
 from surek.utils.logging import format_bytes
@@ -255,7 +255,7 @@ def restore_backup(
                             console.print(f"  Restoring {stack_dir.name}/{volume_dir.name}...")
 
                             if target_volume_dir.exists():
-                                shutil.rmtree(target_volume_dir)
+                                remove_managed_path(target_volume_dir)
                             shutil.move(volume_dir, target_volume_dir)
         finally:
             # Runs on failure too. A restore that dies partway (bad password, S3 error,

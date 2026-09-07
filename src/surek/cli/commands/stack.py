@@ -2,7 +2,6 @@
 
 import contextlib
 import json
-import shutil
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -17,6 +16,7 @@ from surek.core.docker import (
     StackStatusDetailed,
     ensure_surek_network,
     get_stack_status_detailed,
+    remove_managed_path,
     run_docker_compose,
 )
 from surek.core.stacks import (
@@ -595,15 +595,15 @@ def reset(
         with contextlib.suppress(SurekError):
             stop_stack(config, silent=True)
 
-        # Remove project directory
-        if project_dir.exists():
-            console.print(f"Removing {project_dir}...")
-            shutil.rmtree(project_dir)
-
-        # Remove volumes
+        # Volumes first: they are the part that can fail, and leaving the project
+        # directory behind keeps the stack redeployable if they do.
         if volumes_dir.exists():
             console.print(f"Removing {volumes_dir}...")
-            shutil.rmtree(volumes_dir)
+            remove_managed_path(volumes_dir)
+
+        if project_dir.exists():
+            console.print(f"Removing {project_dir}...")
+            remove_managed_path(project_dir)
 
         console.print(f"\n[green]✓[/green] Stack '{display_name}' has been reset")
         console.print(f"  Run 'surek deploy {display_name}' to redeploy")
@@ -699,9 +699,9 @@ def prune(
             if orphan_folders:
                 for name, path in orphan_folders:
                     try:
-                        shutil.rmtree(path)
+                        remove_managed_path(Path(path))
                         console.print(f"[green]✓[/green] Removed orphan folder: {name}")
-                    except OSError as e:
+                    except (OSError, SurekError) as e:
                         console.print(f"[yellow]Warning:[/yellow] Could not remove {name}: {e}")
 
         console.print("\n[green]Prune completed[/green]")
