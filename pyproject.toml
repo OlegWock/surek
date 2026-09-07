@@ -1,6 +1,6 @@
 [project]
 name = "surek"
-version = "2.0.0"
+version = "2.1.0"
 description = "Docker Compose orchestration tool for self-hosted services"
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
