@@ -94,16 +94,21 @@ def init_command(
     backup_config: dict[str, str] | None = None
     if configure_backup:
         console.print(
-            "\nBackups are encrypted before upload. Backup this password, "
-            "you'll need it to restore backups."
+            "\nBackups can be encrypted with GPG before upload."
         )
-        backup_config = {
-            "password": Prompt.ask("Backup encryption password", password=True),
-            "s3_endpoint": Prompt.ask("S3 endpoint"),
-            "s3_bucket": Prompt.ask("S3 bucket name"),
-            "s3_access_key": Prompt.ask("S3 access key"),
-            "s3_secret_key": Prompt.ask("S3 secret key", password=True),
-        }
+        backup_config = {}
+        if Confirm.ask("Encrypt backups?", default=True):
+            console.print("\nBackup this password, you'll need it to restore backups.")
+            backup_config["password"] = Prompt.ask("Backup encryption password", password=True)
+
+        backup_config.update(
+            {
+                "s3_endpoint": Prompt.ask("S3 endpoint"),
+                "s3_bucket": Prompt.ask("S3 bucket name"),
+                "s3_access_key": Prompt.ask("S3 access key"),
+                "s3_secret_key": Prompt.ask("S3 secret key", password=True),
+            }
+        )
 
     console.print(
         "\n[bold]GitHub access[/bold]"

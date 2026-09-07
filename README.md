@@ -7,7 +7,7 @@ It manages Caddy reverse proxy for your containers with automatic HTTPS, backs u
 ## Features
 
 - **Reverse proxy**: Automatic Caddy configuration with Let's Encrypt HTTPS
-- **Volume backups**: Scheduled backups to S3-compatible storage with encryption
+- **Volume backups**: Scheduled backups to S3-compatible storage with optional encryption
 - **Shared networking**: All stacks on a common network for easy inter-service communication
 - **Interactive TUI**: Terminal UI for managing stacks and backups
 - **GitHub integration**: Pull stacks from public or private repositories
@@ -140,12 +140,13 @@ default_auth: admin:${SUREK_PASSWORD}
 
 # Optional: S3 backup configuration
 backup:
+  # Optional: GPG password; omit to upload backups unencrypted
   password: ${BACKUP_PASSWORD}
   s3_endpoint: s3.example.com
   s3_bucket: my-backups
   s3_access_key: ${AWS_ACCESS_KEY}
   s3_secret_key: ${AWS_SECRET_KEY}
-  # Optional: host path for backup scratch space (absolute path)
+  # Optional: scratch space for backup and restore features (absolute path)
   temp_dir: /mnt/backup-tmp
 
 # Optional: GitHub access for private repos

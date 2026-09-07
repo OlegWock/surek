@@ -6,7 +6,10 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 class BackupConfig(BaseModel):
     """S3 backup configuration."""
 
-    password: str
+    password: str | None = Field(
+        default=None,
+        description="GPG passphrase for backup encryption; omit to upload archives unencrypted",
+    )
     s3_endpoint: str
     s3_bucket: str
     s3_access_key: str

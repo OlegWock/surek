@@ -158,47 +158,61 @@ def trigger_backup() -> None:
 
 def decrypt_and_extract_backup(
     backup_path: Path,
-    password: str,
+    password: str | None,
     target_dir: Path,
 ) -> None:
-    """Decrypt and extract a backup archive.
+    """Extract a backup archive, decrypting it first if it is GPG-encrypted.
+
+    Whether to decrypt is decided by the archive itself rather than the current
+    config, so archives taken while encryption was enabled stay restorable after
+    it is turned off.
 
     Args:
-        backup_path: Path to the encrypted backup.
-        password: GPG password for decryption.
+        backup_path: Path to the downloaded backup.
+        password: GPG password, needed only for `.gpg` archives.
         target_dir: Directory to extract to.
 
     Raises:
         BackupError: If decryption or extraction fails.
     """
-    decrypted_path = backup_path.with_suffix("")
-    gpg_cmd = [
-        "gpg",
-        "--batch",
-        "--yes",
-        "--passphrase",
-        password,
-        "--output",
-        str(decrypted_path),
-        "--decrypt",
-        str(backup_path),
-    ]
+    is_encrypted = backup_path.suffix == ".gpg"
 
-    censored_cmd = gpg_cmd.copy()
-    censored_cmd[censored_cmd.index("--passphrase") + 1] = "***"
-    print_dim(f"$ {' '.join(censored_cmd)}")
+    if is_encrypted:
+        if not password:
+            raise BackupError(
+                f"Backup '{backup_path.name}' is encrypted, but no backup password is "
+                "configured. Set backup.password in surek.yml to restore it."
+            )
 
-    try:
-        run_command(gpg_cmd, capture_output=True, silent=True)
-    except Exception as e:
-        raise BackupError(f"Failed to decrypt backup: {e}") from e
+        archive_path = backup_path.with_suffix("")
+        gpg_cmd = [
+            "gpg",
+            "--batch",
+            "--yes",
+            "--passphrase",
+            password,
+            "--output",
+            str(archive_path),
+            "--decrypt",
+            str(backup_path),
+        ]
+
+        censored_cmd = gpg_cmd.copy()
+        censored_cmd[censored_cmd.index("--passphrase") + 1] = "***"
+        print_dim(f"$ {' '.join(censored_cmd)}")
+
+        try:
+            run_command(gpg_cmd, capture_output=True, silent=True)
+        except Exception as e:
+            raise BackupError(f"Failed to decrypt backup: {e}") from e
+    else:
+        archive_path = backup_path
 
     target_dir.mkdir(parents=True, exist_ok=True)
     try:
-        run_command(
-            ["tar", "-xzf", str(decrypted_path), "-C", str(target_dir)], capture_output=True
-        )
+        run_command(["tar", "-xzf", str(archive_path), "-C", str(target_dir)], capture_output=True)
     except Exception as e:
         raise BackupError(f"Failed to extract backup: {e}") from e
 
-    decrypted_path.unlink()
+    if is_encrypted:
+        archive_path.unlink()

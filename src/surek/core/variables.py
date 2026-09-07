@@ -39,7 +39,7 @@ def expand_variables(value: str, config: SurekConfig) -> str:
     if config.backup:
         replacements.update(
             {
-                "<backup_password>": config.backup.password,
+                "<backup_password>": config.backup.password or "",
                 "<backup_s3_endpoint>": config.backup.s3_endpoint,
                 "<backup_s3_bucket>": config.backup.s3_bucket,
                 "<backup_s3_access_key>": config.backup.s3_access_key,

@@ -103,7 +103,7 @@ default_auth: admin:secretpassword
 # Optional: S3 backup configuration
 # If configured, enables automatic volume backups to S3-compatible storage
 backup:
-  password: encryption_password      # GPG encryption password for backups
+  password: encryption_password      # Optional: GPG password; omit to skip encryption
   s3_endpoint: s3.amazonaws.com      # S3 endpoint (without https://)
   s3_bucket: my-backups              # S3 bucket name
   s3_access_key: AKIAIOSFODNN7EXAMPLE
@@ -125,6 +125,17 @@ system_services:
 - Neither username nor password can be empty
 - Environment variables are expanded: `${VAR}` or `${VAR:-default}`
 - `backup.temp_dir` must be an absolute path
+
+**Backup encryption (`backup.password`):**
+
+When set, archives are GPG-encrypted before upload. Omit it to upload unencrypted, which
+halves the scratch space a backup run needs (see below) — rely on the bucket's
+server-side encryption in that case.
+
+Restores decide whether to decrypt from the archive's own `.gpg` suffix, not from current
+config, so archives made while encryption was on remain restorable after turning it off.
+If no password is configured, `surek backup restore` prompts for one (or takes
+`--password`), so turning encryption off does not strand older archives.
 
 **Backup scratch space (`backup.temp_dir`):**
 
@@ -509,7 +520,7 @@ surek backup run
 Restore volumes from a backup.
 
 ```bash
-surek backup restore [--id BACKUP_NAME] [--stack STACK] [--volume VOLUME]
+surek backup restore [--id BACKUP_NAME] [--stack STACK] [--volume VOLUME] [--password PASSWORD]
 ```
 
 | Option | Description |
@@ -517,15 +528,27 @@ surek backup restore [--id BACKUP_NAME] [--stack STACK] [--volume VOLUME]
 | `--id` | Backup filename to restore (interactive selection if omitted) |
 | `--stack` | Restore only this stack's volumes |
 | `--volume` | Restore only this specific volume |
+| `--password` | Decryption password, overriding `backup.password` |
 
 **What it does:**
 1. Lists available backups (if `--id` not provided)
 2. Stops affected stacks
 3. Downloads backup from S3
-4. Decrypts with GPG using backup password
+4. Decrypts with GPG, if the archive is encrypted
 5. Extracts tar.gz archive
 6. Copies volumes to `surek-data/volumes/`
 7. Restarts stopped stacks
+
+**Restoring an encrypted backup without a configured password:**
+
+If the selected archive ends in `.gpg` and neither `--password` nor `backup.password` is
+set, the password is prompted for interactively. This makes older encrypted archives
+restorable after encryption has been turned off. Prefer the prompt over `--password`,
+which leaves the password in shell history and process listings.
+
+**Disk space:** the download, its decrypted copy and the extracted tree all exist at the
+same time, so a restore needs several times the archive size free. It uses
+`backup.temp_dir` when set, otherwise the system temp directory.
 
 ---
 
@@ -1102,16 +1125,21 @@ def trigger_backup():
 ### `backup restore` Command
 
 ```python
-def restore_backup(backup_id, stack=None, volume=None):
-    # 1. Stop affected stacks
+def restore_backup(backup_id, stack=None, volume=None, password=None):
+    # 1. Resolve the password before stopping anything
+    restore_password = password or config.backup.password
+    if backup_id.endswith(".gpg") and not restore_password:
+        restore_password = Prompt.ask("Backup encryption password", password=True)
+
+    # 2. Stop affected stacks
     for stack in affected_stacks:
         stop_stack(stack, silent=True)
 
-    # 2. Download backup from S3
+    # 3. Download backup from S3
     download_backup(config.backup, backup_id, backup_path)
 
-    # 3. Decrypt and extract
-    decrypt_and_extract_backup(backup_path, config.backup.password, extract_dir)
+    # 4. Decrypt and extract
+    decrypt_and_extract_backup(backup_path, restore_password, extract_dir)
 
     # 4. Restore volumes
     for volume_dir in backup_volumes.iterdir():

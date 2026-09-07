@@ -98,13 +98,24 @@ def deploy_system_stack(surek_config: SurekConfig) -> None:
             continue
         filtered_public.append(endpoint)
 
-    # Create a modified config with filtered public endpoints
+    # The backup image encrypts only when GPG_PASSPHRASE is present, so the variable has
+    # to be absent rather than empty for unencrypted backups.
+    filtered_env = system_config.env
+    if filtered_env is not None and not (surek_config.backup and surek_config.backup.password):
+        filtered_env = filtered_env.model_copy(deep=True)
+        backup_env = filtered_env.by_container.get("backup")
+        if backup_env is not None:
+            filtered_env.by_container["backup"] = [
+                entry for entry in backup_env if not entry.startswith("GPG_PASSPHRASE=")
+            ]
+
+    # Create a modified config with filtered public endpoints and env
     system_config = StackConfig(
         name=system_config.name,
         source=system_config.source,
         compose_file_path=system_config.compose_file_path,
         public=filtered_public,
-        env=system_config.env,
+        env=filtered_env,
         backup=system_config.backup,
     )
 
