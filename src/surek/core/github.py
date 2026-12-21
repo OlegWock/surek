@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import stat
 import tempfile
 import zipfile
 from datetime import UTC, datetime
@@ -111,6 +112,22 @@ def get_latest_commit(source: GitHubSource, config: SurekConfig) -> str:
         raise GitHubError(f"Failed to connect to GitHub: {e}") from e
 
 
+def extract_keeping_executables(archive: zipfile.ZipFile, target: Path) -> None:
+    """Extract an archive and mark the files it records as executable.
+
+    `ZipFile.extractall` ignores the Unix mode stored with each entry, which leaves
+    scripts that a Dockerfile runs directly failing with "permission denied".
+    """
+    archive.extractall(target)
+    for info in archive.infolist():
+        mode = info.external_attr >> 16
+        if not stat.S_ISREG(mode) or not mode & 0o111:
+            continue
+        path = target / info.filename
+        if path.is_file() and not path.is_symlink():
+            path.chmod(path.stat().st_mode | (mode & 0o111))
+
+
 def pull_github_repo(
     source: GitHubSource,
     target_dir: Path,
@@ -164,7 +181,7 @@ def pull_github_repo(
 
         try:
             with zipfile.ZipFile(zip_content) as zf:
-                zf.extractall(temp_path)
+                extract_keeping_executables(zf, temp_path)
         except zipfile.BadZipFile as e:
             raise GitHubError(f"Invalid zip file from GitHub: {e}") from e
 
