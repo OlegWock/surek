@@ -1,8 +1,19 @@
 root_domain: surek.local
 default_auth: surek:fpwshofe32oq
 backup:
+  # Encrypts the backups. Keep a copy off this server: without it they cannot be read.
   password: "someReallyStrongPasswordRequired"
-  s3_endpoint: "..."
+  s3_endpoint: "s3.eu-central-003.backblazeb2.com"
   s3_bucket: "bucket"
   s3_access_key: "access"
   s3_secret_key: "secret"
+  # Everything below is optional; these are the defaults.
+  schedule: "0 2 * * *"
+  retention:
+    last: 3
+    daily: 7
+    weekly: 8
+    monthly: 24
+  # notify:
+  #   on_failure: https://ntfy.sh/my-topic
+  #   heartbeat: https://hc-ping.com/your-uuid

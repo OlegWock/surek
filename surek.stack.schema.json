@@ -1,17 +1,76 @@
 {
   "$defs": {
-    "BackupExcludeConfig": {
-      "description": "Backup exclusion settings.",
+    "BackupHook": {
+      "additionalProperties": false,
+      "description": "A command run inside one of the stack's containers.",
       "properties": {
-        "exclude_volumes": {
+        "service": {
+          "title": "Service",
+          "type": "string"
+        },
+        "command": {
           "items": {
             "type": "string"
           },
-          "title": "Exclude Volumes",
+          "minItems": 1,
+          "title": "Command",
+          "type": "array"
+        },
+        "user": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "User to run the command as",
+          "title": "User"
+        },
+        "timeout": {
+          "default": 600,
+          "description": "Seconds before the command is killed",
+          "minimum": 1,
+          "title": "Timeout",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "service",
+        "command"
+      ],
+      "title": "BackupHook",
+      "type": "object"
+    },
+    "BackupHooks": {
+      "additionalProperties": false,
+      "description": "Commands run around a stack's backup and after its restore.",
+      "properties": {
+        "before_backup": {
+          "items": {
+            "$ref": "#/$defs/BackupHook"
+          },
+          "title": "Before Backup",
+          "type": "array"
+        },
+        "after_backup": {
+          "items": {
+            "$ref": "#/$defs/BackupHook"
+          },
+          "title": "After Backup",
+          "type": "array"
+        },
+        "after_restore": {
+          "items": {
+            "$ref": "#/$defs/BackupHook"
+          },
+          "title": "After Restore",
           "type": "array"
         }
       },
-      "title": "BackupExcludeConfig",
+      "title": "BackupHooks",
       "type": "object"
     },
     "EnvConfig": {
@@ -106,6 +165,130 @@
       ],
       "title": "PublicEndpoint",
       "type": "object"
+    },
+    "StackBackupConfig": {
+      "additionalProperties": false,
+      "description": "Backup settings of a stack: one strategy per named volume, plus hooks.",
+      "properties": {
+        "volumes": {
+          "additionalProperties": {
+            "$ref": "#/$defs/VolumeBackup"
+          },
+          "title": "Volumes",
+          "type": "object"
+        },
+        "hooks": {
+          "$ref": "#/$defs/BackupHooks"
+        },
+        "exclude_volumes": {
+          "description": "Deprecated: same as assigning 'skip' to each listed volume",
+          "items": {
+            "type": "string"
+          },
+          "title": "Exclude Volumes",
+          "type": "array"
+        }
+      },
+      "title": "StackBackupConfig",
+      "type": "object"
+    },
+    "VolumeBackup": {
+      "additionalProperties": false,
+      "description": "How one named volume is backed up.",
+      "properties": {
+        "strategy": {
+          "enum": [
+            "live",
+            "offline",
+            "postgres",
+            "mysql",
+            "mariadb",
+            "custom",
+            "skip"
+          ],
+          "title": "Strategy",
+          "type": "string"
+        },
+        "service": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Service to dump from; needed only when several services mount the volume",
+          "title": "Service"
+        },
+        "user": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Database user for a preset, overriding the container's own",
+          "title": "User"
+        },
+        "dump": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "custom: command writing a complete export to stdout",
+          "title": "Dump"
+        },
+        "restore": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "custom: command loading that export from stdin",
+          "title": "Restore"
+        },
+        "ready": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "custom: command that succeeds once the service accepts the restore",
+          "title": "Ready"
+        }
+      },
+      "required": [
+        "strategy"
+      ],
+      "title": "VolumeBackup",
+      "type": "object"
     }
   },
   "additionalProperties": false,
@@ -157,7 +340,21 @@
       "default": null
     },
     "backup": {
-      "$ref": "#/$defs/BackupExcludeConfig"
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StackBackupConfig"
+        },
+        {
+          "const": false,
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Per-volume backup strategies, or false to back up nothing from this stack",
+      "title": "Backup"
     }
   },
   "required": [

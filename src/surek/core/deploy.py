@@ -2,14 +2,24 @@
 
 import shutil
 from pathlib import Path
+from typing import Any
 
+from surek.backup.image import write_runner_context
+from surek.backup.plan import StackPlan, definition_dir, plan_path, write_plan
+from surek.backup.resolve import is_managed_volume, resolve_plan
 from surek.core.compose import (
+    configure_backup_runner,
     read_compose_file,
     transform_compose_file,
     transform_system_compose,
     write_compose_file,
 )
-from surek.core.docker import run_docker_compose
+from surek.core.docker import (
+    adopt_docker_volume,
+    docker_volume_needs_adoption,
+    remove_managed_path,
+    run_docker_compose,
+)
 from surek.core.github import (
     get_cached_commit,
     get_latest_commit,
@@ -19,9 +29,14 @@ from surek.core.github import (
 from surek.core.stacks import StackInfo, get_stack_source_dir
 from surek.exceptions import SurekError
 from surek.models.config import SurekConfig
-from surek.models.stack import GitHubSource, StackConfig
-from surek.utils.logging import console, print_dim, print_success
-from surek.utils.paths import get_stack_project_dir, get_system_dir
+from surek.models.stack import GitHubSource, StackBackupConfig, StackConfig
+from surek.utils.logging import console, print_dim, print_success, print_warning, run_command
+from surek.utils.paths import (
+    get_data_dir,
+    get_stack_project_dir,
+    get_stack_volumes_dir,
+    get_system_dir,
+)
 
 
 def deploy_stack(
@@ -54,6 +69,12 @@ def deploy_stack(
 
     console.print(f"Deploying stack '{config.name}'")
 
+    # A local stack's compose file is at hand, so a missing backup strategy is
+    # reported before anything of the running deployment is touched.
+    local_compose = source_dir / config.compose_file_path
+    if surek_config.backup and not isinstance(config.source, GitHubSource) and local_compose.exists():
+        resolve_plan(config.name, config.backup, read_compose_file(local_compose))
+
     if isinstance(config.source, GitHubSource):
         _handle_github_source(config, project_dir, surek_config, pull)
     else:
@@ -68,13 +89,93 @@ def deploy_stack(
         raise SurekError(f"Couldn't find compose file at {compose_file_path}")
 
     compose_spec = read_compose_file(compose_file_path)
+
+    plan: StackPlan | None = None
+    if surek_config.backup:
+        resolved = resolve_plan(config.name, config.backup, compose_spec)
+        plan = resolved.plan
+        for warning in resolved.warnings:
+            print_warning(warning)
+
     transformed = transform_compose_file(compose_spec, config, surek_config)
     patched_path = project_dir / "docker-compose.surek.yml"
     write_compose_file(patched_path, transformed)
     print_dim(f"Saved patched compose file at {patched_path}")
 
+    adopt_docker_volumes(config.name, compose_spec)
+    _save_backup_plan(config.name, plan, [stack.path, compose_file_path, patched_path])
+
     # Start containers
     start_stack(config, pull=pull)
+
+
+def adopt_docker_volumes(stack_name: str, compose_spec: dict[str, Any]) -> None:
+    """Move volumes that Docker still manages into Surek's volume directory.
+
+    Every named volume lives under surek-data, but a volume that an older version
+    left to Docker (because it was excluded from backups) still has its data in
+    Docker's storage under the same name. Starting the stack as is would either keep
+    using that volume or come up on an empty directory, so the data is moved first.
+
+    Args:
+        stack_name: Name of the stack, also its Compose project name.
+        compose_spec: The stack's compose specification before transformation.
+    """
+    to_adopt = [
+        name
+        for name, volume_config in (compose_spec.get("volumes") or {}).items()
+        if is_managed_volume(volume_config)
+        and docker_volume_needs_adoption(f"{stack_name}_{name}")
+    ]
+    if not to_adopt:
+        return
+
+    console.print(
+        f"Moving {len(to_adopt)} Docker-managed volume(s) of '{stack_name}' into surek-data"
+    )
+    # The volumes can only be removed once no container refers to them
+    run_command(
+        ["docker", "compose", "--project-name", stack_name, "down", "--remove-orphans"],
+        capture_output=True,
+        silent=True,
+    )
+    for name in to_adopt:
+        target = get_stack_volumes_dir(stack_name) / name
+        console.print(f"  {name} -> {target}")
+        adopt_docker_volume(f"{stack_name}_{name}", target)
+
+
+def _save_backup_plan(stack_name: str, plan: StackPlan | None, definition_files: list[Path]) -> None:
+    """Publish a stack's backup plan to the runner, or withdraw it.
+
+    Args:
+        stack_name: Name of the stack.
+        plan: The resolved plan, or None when backups are not configured.
+        definition_files: Files describing the stack, stored alongside each backup.
+    """
+    data_dir = get_data_dir()
+    definition = definition_dir(data_dir, stack_name)
+    if definition.exists():
+        shutil.rmtree(definition)
+
+    if plan is None:
+        plan_path(data_dir, stack_name).unlink(missing_ok=True)
+        return
+
+    definition.mkdir(parents=True)
+    for file in definition_files:
+        if file.exists():
+            shutil.copy2(file, definition / file.name)
+    write_plan(data_dir, plan)
+
+
+def remove_backup_plan(stack_name: str) -> None:
+    """Stop backing up a stack that is being removed. Existing backups are kept."""
+    data_dir = get_data_dir()
+    plan_path(data_dir, stack_name).unlink(missing_ok=True)
+    definition = definition_dir(data_dir, stack_name)
+    if definition.exists():
+        remove_managed_path(definition)
 
 
 def deploy_system_stack(surek_config: SurekConfig) -> None:
@@ -98,24 +199,12 @@ def deploy_system_stack(surek_config: SurekConfig) -> None:
             continue
         filtered_public.append(endpoint)
 
-    # The backup image encrypts only when GPG_PASSPHRASE is present, so the variable has
-    # to be absent rather than empty for unencrypted backups.
-    filtered_env = system_config.env
-    if filtered_env is not None and not (surek_config.backup and surek_config.backup.password):
-        filtered_env = filtered_env.model_copy(deep=True)
-        backup_env = filtered_env.by_container.get("backup")
-        if backup_env is not None:
-            filtered_env.by_container["backup"] = [
-                entry for entry in backup_env if not entry.startswith("GPG_PASSPHRASE=")
-            ]
-
-    # Create a modified config with filtered public endpoints and env
     system_config = StackConfig(
         name=system_config.name,
         source=system_config.source,
         compose_file_path=system_config.compose_file_path,
         public=filtered_public,
-        env=filtered_env,
+        env=system_config.env,
         backup=system_config.backup,
     )
 
@@ -132,10 +221,26 @@ def deploy_system_stack(surek_config: SurekConfig) -> None:
     compose_file_path = project_dir / system_config.compose_file_path
     compose_spec = read_compose_file(compose_file_path)
     compose_spec = transform_system_compose(compose_spec, surek_config)
+
+    plan: StackPlan | None = None
+    if surek_config.backup:
+        write_runner_context(project_dir)
+        # Disabled services take their volumes with them, so their strategies go too
+        backup_config = system_config.backup
+        if isinstance(backup_config, StackBackupConfig):
+            present = compose_spec.get("volumes") or {}
+            backup_config = StackBackupConfig(
+                volumes={n: v for n, v in backup_config.volumes.items() if n in present}
+            )
+        plan = resolve_plan(system_config.name, backup_config, compose_spec).plan
+
     transformed = transform_compose_file(compose_spec, system_config, surek_config)
+    configure_backup_runner(transformed, surek_config)
     patched_path = project_dir / "docker-compose.surek.yml"
     write_compose_file(patched_path, transformed)
     print_dim(f"Saved patched compose file at {patched_path}")
+
+    _save_backup_plan(system_config.name, plan, [])
 
     start_stack(system_config)
 

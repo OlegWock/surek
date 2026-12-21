@@ -8,11 +8,12 @@ public:
   - domain: netdata.<root>
     target: netdata:19999
     auth: <default_auth>
-env:
-  by_container:
-    backup:
-      - GPG_PASSPHRASE=<backup_password>
-      - AWS_ENDPOINT=<backup_s3_endpoint>
-      - AWS_S3_BUCKET_NAME=<backup_s3_bucket>
-      - AWS_ACCESS_KEY_ID=<backup_s3_access_key>
-      - AWS_SECRET_ACCESS_KEY=<backup_s3_secret_key>
+backup:
+  volumes:
+    caddy_data: live
+    # Portainer keeps its state in an embedded database
+    portainer_data: offline
+    # Regenerable metrics and caches
+    netdata_config: skip
+    netdata_lib: skip
+    netdata_cache: skip

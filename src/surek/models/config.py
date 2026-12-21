@@ -4,6 +4,8 @@ import re
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from surek.backup.cron import CronSchedule
+
 MAX_SIZE_PATTERN = re.compile(r"^\d+[kmg]$", re.IGNORECASE)
 
 
@@ -26,29 +28,86 @@ class LogRotationConfig(BaseModel):
         return v
 
 
+class RetentionConfig(BaseModel):
+    """How many past backups of each stack are kept."""
+
+    last: int = Field(
+        default=3, ge=1, description="Most recent backups to keep regardless of their age"
+    )
+    daily: int = Field(default=7, ge=0, description="Most recent days to keep a backup for")
+    weekly: int = Field(default=8, ge=0, description="Most recent weeks to keep a backup for")
+    monthly: int = Field(default=24, ge=0, description="Most recent months to keep a backup for")
+
+    model_config = {"extra": "forbid"}
+
+
+class NotifyConfig(BaseModel):
+    """Where backup results are reported."""
+
+    on_failure: str | None = Field(
+        default=None,
+        description="URL that receives an HTTP POST with a plain-text message when a run fails",
+    )
+    heartbeat: str | None = Field(
+        default=None, description="URL requested with HTTP GET after every fully successful run"
+    )
+
+    model_config = {"extra": "forbid"}
+
+
 class BackupConfig(BaseModel):
     """S3 backup configuration."""
 
-    password: str | None = Field(
-        default=None,
-        description="GPG passphrase for backup encryption; omit to upload archives unencrypted",
+    password: str = Field(
+        ...,
+        min_length=1,
+        description="Encryption password of the backup repository; without it backups cannot be read",
     )
-    s3_endpoint: str
+    s3_endpoint: str = Field(
+        ..., description="S3 endpoint host; https is assumed unless a scheme is given"
+    )
     s3_bucket: str
     s3_access_key: str
     s3_secret_key: str
+    schedule: str = Field(
+        default="0 2 * * *", description="When scheduled backups run, as a 5-field cron expression"
+    )
+    retention: RetentionConfig = Field(default_factory=RetentionConfig)
+    notify: NotifyConfig = Field(default_factory=NotifyConfig)
     temp_dir: str | None = Field(
         default=None,
-        description="Host path to use as backup scratch space instead of the container's /tmp",
+        description="Host path used as scratch space when restoring a legacy tar backup",
     )
+
+    @field_validator("schedule")
+    @classmethod
+    def validate_schedule(cls, v: str) -> str:
+        """Reject expressions the scheduler cannot parse, since it would never fire."""
+        try:
+            CronSchedule(v)
+        except ValueError as e:
+            raise ValueError(
+                f"backup.schedule must be a 5-field cron expression "
+                f"(minute hour day month weekday), got '{v}': {e}"
+            ) from e
+        return v
 
     @field_validator("temp_dir")
     @classmethod
     def validate_temp_dir(cls, v: str | None) -> str | None:
-        """Require an absolute path, since Compose resolves relative binds against the project dir."""
+        """Require an absolute path, so it means the same from any working directory."""
         if v is not None and not v.startswith("/"):
             raise ValueError(f"backup.temp_dir must be an absolute path, got '{v}'")
         return v
+
+    @property
+    def s3_url(self) -> str:
+        """Endpoint as a URL, defaulting to https."""
+        if "://" in self.s3_endpoint:
+            return self.s3_endpoint.rstrip("/")
+        return f"https://{self.s3_endpoint}"
+
+    model_config = {"extra": "forbid"}
 
 
 class GitHubConfig(BaseModel):

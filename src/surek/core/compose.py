@@ -9,12 +9,13 @@ from typing import Any
 import bcrypt
 import yaml
 
+from surek import __version__
+from surek.backup.resolve import is_managed_volume
 from surek.core.docker import DEFAULT_LABELS, SUREK_NETWORK
 from surek.core.variables import expand_all_variables_in_dict, expand_variables
 from surek.exceptions import SurekError
 from surek.models.config import SurekConfig
 from surek.models.stack import StackConfig
-from surek.utils.logging import print_warning
 from surek.utils.paths import get_stack_volumes_dir
 
 
@@ -62,7 +63,7 @@ def transform_compose_file(
 
     This function applies the following transformations:
     1. Add the Surek network as external
-    2. Convert volumes to bind mounts for backup
+    2. Convert named volumes to bind mounts under surek-data
     3. Add Caddy labels for public endpoints
     4. Inject environment variables
     5. Create volume directories
@@ -97,20 +98,12 @@ def transform_compose_file(
         "external": True,
     }
 
-    # 2. Volume transformation - convert to bind mounts
+    # 2. Volume transformation - store every named volume in Surek's own directory,
+    # whether or not it is backed up, so its data lives in one known place.
     if "volumes" in spec and spec["volumes"]:
-        exclude_volumes = config.backup.exclude_volumes if config.backup else []
-
         for volume_name, volume_config in list(spec["volumes"].items()):
-            if volume_name in exclude_volumes:
-                continue
-
-            # Skip pre-configured volumes (those with existing configuration)
-            if volume_config and len(volume_config) > 0:
-                print_warning(
-                    f"Volume {volume_name} is pre-configured. "
-                    f"This volume will be skipped on backup."
-                )
+            # A volume that brings its own driver or options is left as declared
+            if not is_managed_volume(volume_config):
                 continue
 
             folder_path = volumes_dir / volume_name
@@ -235,28 +228,76 @@ def transform_system_compose(
     """
     spec = copy.deepcopy(spec)
 
-    # Remove backup service if not configured
-    if not config.backup and "services" in spec:
-        spec["services"].pop("backup", None)
+    services = spec.get("services") or {}
 
-    # Remove portainer if disabled
-    if not config.system_services.portainer and "services" in spec:
-        spec["services"].pop("portainer", None)
+    if not config.backup:
+        services.pop("backup", None)
+    if not config.system_services.portainer:
+        services.pop("portainer", None)
+    if not config.system_services.netdata:
+        services.pop("netdata", None)
 
-    # Remove netdata if disabled
-    if not config.system_services.netdata and "services" in spec:
-        spec["services"].pop("netdata", None)
-
-    # The backup container stages the archive in /tmp before uploading, and encryption
-    # writes a second full copy alongside it, so this needs room for twice the archive
-    # size. Redirecting it keeps that off the disk holding the live volumes.
-    if config.backup and config.backup.temp_dir and "services" in spec:
-        backup_service = spec["services"].get("backup")
-        if backup_service is not None:
-            volumes = backup_service.setdefault("volumes", [])
-            volumes.append(f"{config.backup.temp_dir}:/tmp")
+    # Drop the volumes of removed services, so they are neither created nor planned for
+    used = {
+        mount.split(":")[0]
+        for service in services.values()
+        for mount in service.get("volumes", [])
+        if isinstance(mount, str)
+    }
+    for volume_name in list(spec.get("volumes") or {}):
+        if volume_name not in used:
+            del spec["volumes"][volume_name]
 
     return spec
+
+
+BACKUP_REPOSITORY_PREFIX = "surek-repository"
+
+# Records which Surek version a backup container was built from, so the CLI can tell
+# when it is talking to one that predates it.
+RUNNER_VERSION_LABEL = "surek.runner-version"
+
+
+def backup_runner_environment(config: SurekConfig) -> dict[str, str]:
+    """Environment of the backup runner: repository location, credentials and settings."""
+    backup = config.backup
+    if backup is None:
+        return {}
+
+    env = {
+        "RESTIC_REPOSITORY": f"s3:{backup.s3_url}/{backup.s3_bucket}/{BACKUP_REPOSITORY_PREFIX}",
+        "RESTIC_PASSWORD": backup.password,
+        "AWS_ACCESS_KEY_ID": backup.s3_access_key,
+        "AWS_SECRET_ACCESS_KEY": backup.s3_secret_key,
+        "SUREK_INSTANCE": config.root_domain,
+        "SUREK_BACKUP_SCHEDULE": backup.schedule,
+        "SUREK_BACKUP_KEEP_LAST": str(backup.retention.last),
+        "SUREK_BACKUP_KEEP_DAILY": str(backup.retention.daily),
+        "SUREK_BACKUP_KEEP_WEEKLY": str(backup.retention.weekly),
+        "SUREK_BACKUP_KEEP_MONTHLY": str(backup.retention.monthly),
+    }
+    if backup.notify.on_failure:
+        env["SUREK_BACKUP_NOTIFY_FAILURE_URL"] = backup.notify.on_failure
+    if backup.notify.heartbeat:
+        env["SUREK_BACKUP_HEARTBEAT_URL"] = backup.notify.heartbeat
+    return env
+
+
+def configure_backup_runner(spec: dict[str, Any], config: SurekConfig) -> None:
+    """Give the backup service of a transformed system spec its environment.
+
+    Applied after variable expansion on purpose: these are secrets taken verbatim
+    from the config, and a password containing `${...}` or `<root>` must not be
+    expanded a second time.
+    """
+    service = (spec.get("services") or {}).get("backup")
+    if service is None:
+        return
+    # Compose interpolates `$` in values, so a literal one has to be doubled
+    service["environment"] = {
+        key: value.replace("$", "$$") for key, value in backup_runner_environment(config).items()
+    }
+    _merge_labels(service, {RUNNER_VERSION_LABEL: __version__})
 
 
 def _merge_labels(service: dict[str, Any], labels: dict[str, str]) -> None:

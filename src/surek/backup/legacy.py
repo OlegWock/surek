@@ -1,4 +1,7 @@
-"""Backup operations and S3 integration."""
+"""Tar archives written by the backup container of Surek 2.
+
+Kept so those archives stay listable and restorable; nothing here writes backups.
+"""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -9,10 +12,9 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
 from surek.core.docker import extract_archive
-from surek.core.stacks import SYSTEM_STACK_NAME
 from surek.exceptions import BackupError, SurekError
 from surek.models.config import BackupConfig
-from surek.utils.logging import console, print_dim, run_command
+from surek.utils.logging import print_dim, run_command
 
 BackupType = Literal["daily", "weekly", "monthly", "manual", "unknown"]
 
@@ -38,7 +40,7 @@ def get_s3_client(config: BackupConfig) -> boto3.client:  # type: ignore[valid-t
     """
     return boto3.client(
         "s3",
-        endpoint_url=f"https://{config.s3_endpoint}",
+        endpoint_url=config.s3_url,
         aws_access_key_id=config.s3_access_key,
         aws_secret_access_key=config.s3_secret_key,
     )
@@ -58,7 +60,8 @@ def list_backups(config: BackupConfig) -> list[BackupInfo]:
     """
     try:
         s3 = get_s3_client(config)
-        response = s3.list_objects_v2(Bucket=config.s3_bucket)  # type: ignore[attr-defined]
+        # Top level only: the repository of current backups lives under its own prefix.
+        response = s3.list_objects_v2(Bucket=config.s3_bucket, Delimiter="/")  # type: ignore[attr-defined]
 
         backups = []
         for obj in response.get("Contents", []):
@@ -110,53 +113,6 @@ def download_backup(config: BackupConfig, backup_name: str, target_path: Path) -
         raise BackupError(f"Failed to download backup: {e}") from e
 
 
-def trigger_backup() -> None:
-    """Trigger a manual backup by executing command in backup container.
-
-    Raises:
-        BackupError: If backup trigger fails.
-    """
-    import docker
-    from docker.errors import DockerException
-
-    try:
-        client = docker.from_env()
-
-        # Find the backup container
-        containers = client.containers.list(
-            filters={
-                "label": [
-                    f"com.docker.compose.project={SYSTEM_STACK_NAME}",
-                    "com.docker.compose.service=backup",
-                ]
-            }
-        )
-
-        if not containers:
-            raise BackupError("Backup container not found. Is system stack running?")
-
-        container = containers[0]
-
-        console.print("Triggering manual backup...")
-        exit_code, output = container.exec_run(
-            [
-                "/bin/sh",
-                "-c",
-                "set -a; source /etc/dockervolumebackup/conf.d/backup-manual.env; set +a && backup",
-            ],
-            stream=False,
-        )
-
-        if exit_code != 0:
-            error_msg = output.decode() if output else "Unknown error"
-            raise BackupError(f"Backup failed: {error_msg}")
-
-        console.print("[green]Backup completed successfully[/green]")
-
-    except DockerException as e:
-        raise BackupError(f"Docker error: {e}") from e
-
-
 def decrypt_and_extract_backup(
     backup_path: Path,
     password: str | None,
@@ -188,8 +144,8 @@ def decrypt_and_extract_backup(
     if is_encrypted:
         if not password:
             raise BackupError(
-                f"Backup '{backup_path.name}' is encrypted, but no backup password is "
-                "configured. Set backup.password in surek.yml to restore it."
+                f"Backup '{backup_path.name}' is encrypted. Pass the password it was "
+                "encrypted with using --password."
             )
 
         archive_path = backup_path.with_suffix("")

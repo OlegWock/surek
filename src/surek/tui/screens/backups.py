@@ -1,17 +1,21 @@
 """Backups screen for TUI."""
 
+from datetime import datetime
+
 from textual.app import ComposeResult
 from textual.containers import Container
 from textual.widgets import DataTable
 
-from surek.core.backup import list_backups
+from surek.backup.client import list_runs
 from surek.core.config import load_config
-from surek.exceptions import SurekError
+from surek.core.stacks import SYSTEM_STACK_NAME
 from surek.utils.logging import format_bytes
 
 # Row height for table padding (1 = default, 3 = extra vertical space)
 ROW_HEIGHT = 3
 CELL_PADDING = "  "  # Horizontal padding for cells
+
+COLUMNS = ("Stack", "Taken", "Contents", "New data", "Status")
 
 
 def _centered(text: str) -> str:
@@ -29,13 +33,12 @@ class BackupsPane(Container):
         table = self.query_one("#backups-table", DataTable)
         table.cursor_type = "row"
         table.header_height = ROW_HEIGHT
-        table.add_columns(
-            _centered("Backup"),
-            _centered("Type"),
-            _centered("Size"),
-            _centered("Created"),
-        )
+        table.add_columns(*(_centered(column) for column in COLUMNS))
         self.refresh_data()
+
+    def _add_message_row(self, table: DataTable[str], message: str, key: str) -> None:
+        cells = [_centered(message)] + [_centered("-")] * (len(COLUMNS) - 1)
+        table.add_row(*cells, key=key, height=ROW_HEIGHT)
 
     def refresh_data(self) -> None:
         table = self.query_one("#backups-table", DataTable)
@@ -45,54 +48,28 @@ class BackupsPane(Container):
             config = load_config()
 
             if not config.backup:
-                table.add_row(
-                    _centered("Backup not configured"),
-                    _centered("-"),
-                    _centered("-"),
-                    _centered("-"),
-                    key="not-configured",
-                    height=ROW_HEIGHT,
-                )
+                self._add_message_row(table, "Backup not configured", "not-configured")
                 return
 
-            backups = list_backups(config.backup)
+            runs = list_runs()
 
-            if not backups:
-                table.add_row(
-                    _centered("No backups found"),
-                    _centered("-"),
-                    _centered("-"),
-                    _centered("-"),
-                    key="empty",
-                    height=ROW_HEIGHT,
-                )
+            if not runs:
+                self._add_message_row(table, "No backups found", "empty")
                 return
 
-            for backup in backups[:50]:  # Limit to 50 for performance
+            for run in runs[:50]:  # Limit to 50 for performance
+                stack = "system" if run["stack"] == SYSTEM_STACK_NAME else run["stack"]
+                taken = datetime.fromisoformat(run["time"]).astimezone()
+                contents = ", ".join(f"{v['name']}: {v['strategy']}" for v in run["volumes"])
                 table.add_row(
-                    _centered(backup.name),
-                    _centered(backup.backup_type.capitalize()),
-                    _centered(format_bytes(backup.size)),
-                    _centered(backup.created.strftime("%Y-%m-%d %H:%M")),
-                    key=backup.name,
+                    _centered(stack),
+                    _centered(taken.strftime("%Y-%m-%d %H:%M")),
+                    _centered(contents or "-"),
+                    _centered(format_bytes(run["bytes_added"])),
+                    _centered(run["status"]),
+                    key=f"{run['stack']}/{run['run']}",
                     height=ROW_HEIGHT,
                 )
 
-        except SurekError as e:
-            table.add_row(
-                _centered(f"Error: {e}"),
-                _centered("-"),
-                _centered("-"),
-                _centered("-"),
-                key="error",
-                height=ROW_HEIGHT,
-            )
         except Exception as e:
-            table.add_row(
-                _centered(f"Error: {e}"),
-                _centered("-"),
-                _centered("-"),
-                _centered("-"),
-                key="error",
-                height=ROW_HEIGHT,
-            )
+            self._add_message_row(table, f"Error: {e}", "error")

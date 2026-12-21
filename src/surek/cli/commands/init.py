@@ -87,20 +87,23 @@ def init_command(
 
     console.print(
         "\n[bold]S3 backup[/bold]"
-        "Surek can automatically backup your stack volumes to S3-compatible storage "
+        "\nSurek can back up your stacks every night to S3-compatible storage "
         "(AWS S3, Backblaze B2, MinIO, etc). You can configure this later in surek.yml."
     )
     configure_backup = Confirm.ask("Configure S3 backup?", default=False)
     backup_config: dict[str, str] | None = None
     if configure_backup:
         console.print(
-            "\nBackups can be encrypted with GPG before upload."
+            "\nBackups are encrypted before upload. Store this password somewhere other "
+            "than this server: without it the backups cannot be read."
         )
-        backup_config = {}
-        if Confirm.ask("Encrypt backups?", default=True):
-            console.print("\nBackup this password, you'll need it to restore backups.")
-            backup_config["password"] = Prompt.ask("Backup encryption password", password=True)
+        backup_password = None
+        while not backup_password:
+            backup_password = Prompt.ask("Backup encryption password", password=True)
+            if not backup_password:
+                console.print("[red]Password cannot be empty[/red]")
 
+        backup_config = {"password": backup_password}
         backup_config.update(
             {
                 "s3_endpoint": Prompt.ask("S3 endpoint"),
@@ -231,6 +234,10 @@ def new_command() -> None:
             compose_file.write_text("services:\n  # Add your services here\n")
 
     console.print(f"[green]Created stack '{name}' at {stack_dir}[/green]")
+    console.print(
+        "[dim]If backups are configured, give every named volume a strategy under "
+        "`backup.volumes` in surek.stack.yml. `surek backup plan` shows what is missing.[/dim]"
+    )
 
 
 def _add_to_gitignore(entry: str) -> None:

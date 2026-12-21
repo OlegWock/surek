@@ -14,6 +14,12 @@ uv run mypy src/surek
 # Linting
 uv run ruff check src/surek
 
+# Unit tests
+uv run pytest
+
+# Integration tests (real Docker, isolated in Docker-in-Docker; slow)
+tests/integration/run.sh
+
 # Run the CLI (development)
 uv run surek
 ```
@@ -46,11 +52,12 @@ When `surek deploy <stack>` runs:
    - Expand template variables (`<root>`, `<default_auth>`, etc.)
    - Expand env variables (`${VAR}`, `${VAR:-default}`)
    - Add `surek` network to all services
-   - Convert named volumes to bind mounts for backup support
+   - Convert named volumes to bind mounts under `surek-data/volumes/`
    - Add Caddy labels for reverse proxy routing
    - Apply default log rotation
 4. Write transformed file as `docker-compose.surek.yml`
-5. Run `docker compose up -d --build`
+5. Resolve the stack's backup plan and write it to `surek-data/backup/plans/` (when backups are configured)
+6. Run `docker compose up -d --build`
 
 ### Configuration Files
 
@@ -64,9 +71,22 @@ The "system" stack is reserved for Surek's infrastructure:
 - Caddy (reverse proxy with auto-HTTPS)
 - Portainer (container management UI)
 - Netdata (server monitoring)
-- Backup container (scheduled S3 backups)
+- Backup container (scheduled S3 backups; built from the installed Surek source)
 
 Defined in `src/surek/resources/system/`.
+
+### Backups
+
+Code lives in `src/surek/backup/`. All backup, listing and restore work happens inside the
+backup container of the system stack (`runner.py`, entry point `python -m surek.backup.runner`),
+which wraps restic (`engine.py`). The host CLI (`cli/commands/backup.py`, `client.py`) only
+resolves plans at deploy time (`resolve.py`, `plan.py`) and `docker exec`s into the runner.
+
+Modules imported by the runner (`runner`, `engine`, `containers`, `plan`, `cron`, `retention`)
+may only depend on the packages listed in `image.py` (`RUNNER_PACKAGES`): the container
+does not have typer, rich, yaml or boto3.
+
+Backup behaviour must be verified with `tests/integration/run.sh`, not only unit tests.
 
 ## Code Conventions
 

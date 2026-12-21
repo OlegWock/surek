@@ -15,3 +15,9 @@ env:
       - FRESHRSS_USER=--api-password <default_password> --email example@example.com --language en --password <default_password> --user <default_user>
     rsshub:
       - ACCESS_KEY=<default_password>
+backup:
+  volumes:
+    # FreshRSS keeps its data in SQLite, which is only safe to copy while stopped
+    freshrss_data: offline
+    freshrss_extensions: live
+    rsshub_redis_data: skip

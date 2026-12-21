@@ -3,15 +3,26 @@
 import contextlib
 import json
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import typer
 from rich.console import Console
 from rich.prompt import Confirm
 from rich.table import Table
 
+from surek.backup.client import read_state
+from surek.backup.resolve import resolve_plan
+from surek.core.compose import read_compose_file
 from surek.core.config import load_config, load_stack_config
-from surek.core.deploy import deploy_stack, deploy_system_stack, start_stack, stop_stack
+from surek.core.deploy import (
+    deploy_stack,
+    deploy_system_stack,
+    remove_backup_plan,
+    start_stack,
+    stop_stack,
+)
 from surek.core.docker import (
     StackStatusDetailed,
     ensure_surek_network,
@@ -26,6 +37,7 @@ from surek.core.stacks import (
     get_stack_by_name,
 )
 from surek.exceptions import StackConfigError, SurekError
+from surek.models.stack import StackConfig
 from surek.utils.logging import format_bytes, run_command
 from surek.utils.paths import get_data_dir, get_stack_project_dir, get_system_dir
 
@@ -199,6 +211,9 @@ def status(
             for name in stack_names_to_query:
                 status_by_name[name] = get_stack_status_detailed(name, include_stats=stats)
 
+        show_backups = surek_config.backup is not None
+        backup_state = read_state(get_data_dir()).get("stacks", {}) if show_backups else {}
+
         system_status = status_by_name[SYSTEM_STACK_NAME]
         system_result: dict[str, object] = {
             "name": "system",
@@ -206,6 +221,8 @@ def status(
             "health": system_status.health_summary,
             "endpoints": [],
         }
+        if show_backups:
+            system_result["last_backup"] = _last_backup(backup_state, SYSTEM_STACK_NAME)
         if stats:
             system_result["cpu"] = f"{system_status.cpu_percent:.1f}%"
             system_result["memory"] = format_bytes(system_status.memory_bytes)
@@ -241,6 +258,8 @@ def status(
                     "health": stack_status.health_summary,
                     "endpoints": endpoints,
                 }
+                if show_backups:
+                    stack_result["last_backup"] = _last_backup(backup_state, stack.config.name)
                 if stats:
                     stack_result["cpu"] = f"{stack_status.cpu_percent:.1f}%"
                     stack_result["memory"] = format_bytes(stack_status.memory_bytes)
@@ -256,6 +275,8 @@ def status(
             if stats:
                 table.add_column("CPU")
                 table.add_column("Memory")
+            if show_backups:
+                table.add_column("Last backup")
             table.add_column("Endpoints", style="dim")
 
             for result in results:
@@ -273,22 +294,13 @@ def status(
                 endpoints_list: list[str] = endpoints_obj if isinstance(endpoints_obj, list) else []
                 endpoints_str = ", ".join(endpoints_list) if endpoints_list else "-"
 
+                row = [str(result["name"]), status_text, str(result["health"])]
                 if stats:
-                    table.add_row(
-                        str(result["name"]),
-                        status_text,
-                        str(result["health"]),
-                        str(result.get("cpu", "-")),
-                        str(result.get("memory", "-")),
-                        endpoints_str,
-                    )
-                else:
-                    table.add_row(
-                        str(result["name"]),
-                        status_text,
-                        str(result["health"]),
-                        endpoints_str,
-                    )
+                    row += [str(result.get("cpu", "-")), str(result.get("memory", "-"))]
+                if show_backups:
+                    row.append(_last_backup_cell(result.get("last_backup")))
+                row.append(endpoints_str)
+                table.add_row(*row)
 
             console.print(table)
 
@@ -303,6 +315,23 @@ def status(
     except SurekError as e:
         console.print(f"[red]Error:[/red] {e}")
         raise typer.Exit(1) from None
+
+
+def _last_backup(backup_state: dict[str, Any], stack_name: str) -> dict[str, str] | None:
+    """Summarise the last backup run of a stack from the runner's state."""
+    entry = backup_state.get(stack_name)
+    if not entry:
+        return None
+    return {"time": entry.get("time", ""), "status": entry.get("status", "")}
+
+
+def _last_backup_cell(last_backup: object) -> str:
+    if not isinstance(last_backup, dict) or not last_backup.get("time"):
+        return "[dim]-[/dim]"
+    taken = datetime.fromisoformat(last_backup["time"]).astimezone().strftime("%Y-%m-%d %H:%M")
+    if last_backup.get("status") == "ok":
+        return taken
+    return f"[red]{taken} failed[/red]"
 
 
 def info(
@@ -549,10 +578,44 @@ def validate(
             console.print(f"  Endpoints: {len(config.public)}")
             for ep in config.public:
                 console.print(f"    • {ep.domain} → {ep.target}")
+        _validate_backup(config, stack_path)
     except StackConfigError as e:
         console.print(f"[red]✗[/red] Invalid stack config: {stack_path}")
         console.print(f"  {e}")
         raise typer.Exit(1) from None
+
+
+def _validate_backup(config: StackConfig, stack_path: Path) -> None:
+    """Check a stack's backup settings against its compose file, where both are available.
+
+    Raises:
+        StackConfigError: If the backup settings do not cover the stack's volumes.
+    """
+    try:
+        surek_config = load_config()
+    except SurekError:
+        return
+    if not surek_config.backup:
+        return
+
+    compose_file = stack_path.parent / config.compose_file_path
+    if not compose_file.exists():
+        compose_file = get_stack_project_dir(config.name) / config.compose_file_path
+    if not compose_file.exists():
+        console.print("  Backup: [dim]checked at deploy (compose file not available yet)[/dim]")
+        return
+
+    resolved = resolve_plan(config.name, config.backup, read_compose_file(compose_file))
+    if config.backup is False:
+        console.print("  Backup: disabled")
+    elif not resolved.plan.volumes:
+        console.print("  Backup: no named volumes")
+    else:
+        console.print("  Backup:")
+        for volume in resolved.plan.volumes:
+            console.print(f"    • {volume.name}: {volume.strategy}", highlight=False)
+    for warning in resolved.warnings:
+        console.print(f"  [yellow]Warning:[/yellow] {warning}", highlight=False)
 
 
 def reset(
@@ -604,6 +667,8 @@ def reset(
         if project_dir.exists():
             console.print(f"Removing {project_dir}...")
             remove_managed_path(project_dir)
+
+        remove_backup_plan(config.name)
 
         console.print(f"\n[green]✓[/green] Stack '{display_name}' has been reset")
         console.print(f"  Run 'surek deploy {display_name}' to redeploy")

@@ -420,6 +420,29 @@ def extract_archive(archive_path: Path, target_dir: Path) -> None:
     )
 
 
+def remove_extracted_archive(target_dir: Path) -> None:
+    """Delete a directory that extract_archive filled.
+
+    Its contents belong to the UIDs recorded in the archive, so the user running
+    Surek usually cannot delete them, and leaving them behind would make the cleanup
+    of the surrounding scratch directory fail.
+
+    Args:
+        target_dir: The directory that was passed to extract_archive.
+
+    Raises:
+        DockerError: If removal fails.
+    """
+    if not target_dir.exists():
+        return
+    resolved = target_dir.resolve()
+    _run_helper(
+        ["rm", "-rf", f"/parent/{resolved.name}"],
+        {str(resolved.parent): "/parent"},
+        f"remove '{resolved}'",
+    )
+
+
 def move_managed_path(src: Path, dst: Path) -> None:
     """Move a directory into surek-data, preserving ownership.
 
@@ -454,4 +477,95 @@ def move_managed_path(src: Path, dst: Path) -> None:
         ["mv", f"/src/{src.name}", f"/dst/{resolved_dst.name}"],
         {str(src.parent): "/src", str(resolved_dst.parent): "/dst"},
         f"move '{src.name}' into {resolved_dst.parent}",
+    )
+
+
+def docker_volume_needs_adoption(volume_name: str) -> bool:
+    """Whether a Docker volume exists and keeps its data in Docker's own storage.
+
+    Volumes Surek manages are declared as bind mounts onto its data directory and
+    carry a `device` option; a volume without one predates that.
+
+    Args:
+        volume_name: Full Docker volume name (`<project>_<volume>`).
+    """
+    from docker.errors import NotFound
+
+    try:
+        volume = get_docker_client().volumes.get(volume_name)
+    except NotFound:
+        return False
+    options = volume.attrs.get("Options") or {}
+    return "device" not in options
+
+
+def adopt_docker_volume(volume_name: str, target_dir: Path) -> None:
+    """Copy a Docker-managed volume into a Surek directory, then remove the volume.
+
+    The volume has to go: Compose would otherwise keep using it under the same name
+    and ignore the directory. It is removed only after the copy has succeeded, and
+    no container may still be using it.
+
+    Args:
+        volume_name: Full Docker volume name (`<project>_<volume>`).
+        target_dir: Surek-managed directory to copy into. Must be empty.
+
+    Raises:
+        DockerError: If the target already holds data, or the copy or removal fails.
+    """
+    target_dir.mkdir(parents=True, exist_ok=True)
+    if any(target_dir.iterdir()):
+        raise DockerError(
+            f"Cannot move Docker volume '{volume_name}' into {target_dir}: the directory "
+            "already contains data. Decide which copy to keep and remove the other."
+        )
+
+    try:
+        _run_helper(
+            ["cp", "-a", "/from/.", "/to/"],
+            {volume_name: "/from", str(target_dir): "/to"},
+            f"copy Docker volume '{volume_name}' into {target_dir}",
+        )
+    except DockerError:
+        # A partial copy must not be mistaken for the volume's data on the next deploy
+        remove_managed_path(target_dir)
+        raise
+
+    try:
+        get_docker_client().volumes.get(volume_name).remove()
+    except DockerException as e:
+        raise DockerError(
+            f"Copied Docker volume '{volume_name}' into {target_dir} but could not remove "
+            f"the original: {e}"
+        ) from e
+
+
+def move_out_of_data_dir(src: Path, dst: Path) -> None:
+    """Move a directory from surek-data to a path outside it, preserving ownership.
+
+    Runs as root for the same reason as move_managed_path: the files belong to the
+    UIDs of the containers that wrote them.
+
+    Args:
+        src: Directory to move. Must live under the Surek data directory.
+        dst: Destination path. Must not exist; its parent must.
+
+    Raises:
+        DockerError: If src is outside surek-data, dst exists, or the move fails.
+    """
+    data_dir = get_data_dir().resolve()
+    resolved_src = src.resolve()
+    resolved_dst = dst.resolve()
+
+    if not resolved_src.is_relative_to(data_dir) or resolved_src == data_dir:
+        raise DockerError(f"Refusing to move '{resolved_src}': outside {data_dir}")
+    if resolved_dst.exists():
+        raise DockerError(f"'{resolved_dst}' already exists")
+    if not resolved_dst.parent.is_dir():
+        raise DockerError(f"'{resolved_dst.parent}' does not exist")
+
+    _run_helper(
+        ["mv", f"/src/{resolved_src.name}", f"/dst/{resolved_dst.name}"],
+        {str(resolved_src.parent): "/src", str(resolved_dst.parent): "/dst"},
+        f"move '{resolved_src.name}' to {resolved_dst}",
     )

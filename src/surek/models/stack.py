@@ -1,9 +1,9 @@
 """Pydantic models for stack configuration (surek.stack.yml)."""
 
 import re
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class LocalSource(BaseModel):
@@ -94,10 +94,112 @@ class EnvConfig(BaseModel):
     by_container: dict[str, list[str]] = Field(default_factory=dict)
 
 
-class BackupExcludeConfig(BaseModel):
-    """Backup exclusion settings."""
+VolumeStrategy = Literal["live", "offline", "postgres", "mysql", "mariadb", "custom", "skip"]
 
-    exclude_volumes: list[str] = Field(default_factory=list)
+DUMP_PRESETS: tuple[str, ...] = ("postgres", "mysql", "mariadb")
+
+
+class VolumeBackup(BaseModel):
+    """How one named volume is backed up."""
+
+    strategy: VolumeStrategy
+    service: str | None = Field(
+        default=None,
+        description="Service to dump from; needed only when several services mount the volume",
+    )
+    user: str | None = Field(
+        default=None, description="Database user for a preset, overriding the container's own"
+    )
+    dump: list[str] | None = Field(
+        default=None, description="custom: command writing a complete export to stdout"
+    )
+    restore: list[str] | None = Field(
+        default=None, description="custom: command loading that export from stdin"
+    )
+    ready: list[str] | None = Field(
+        default=None,
+        description="custom: command that succeeds once the service accepts the restore",
+    )
+
+    @model_validator(mode="after")
+    def validate_options(self) -> "VolumeBackup":
+        """Reject options that do not belong to the chosen strategy."""
+        if self.strategy == "custom":
+            if not self.dump or not self.restore:
+                raise ValueError("strategy 'custom' requires both 'dump' and 'restore' commands")
+            if self.user is not None:
+                raise ValueError("'user' applies only to database presets")
+        else:
+            if self.dump or self.restore or self.ready:
+                raise ValueError(
+                    f"'dump', 'restore' and 'ready' apply only to strategy 'custom', "
+                    f"not '{self.strategy}'"
+                )
+            if self.strategy not in DUMP_PRESETS and (self.service or self.user):
+                raise ValueError(
+                    f"'service' and 'user' apply only to dump strategies, not '{self.strategy}'"
+                )
+        return self
+
+    model_config = {"extra": "forbid"}
+
+
+class BackupHook(BaseModel):
+    """A command run inside one of the stack's containers."""
+
+    service: str
+    command: list[str] = Field(..., min_length=1)
+    user: str | None = Field(default=None, description="User to run the command as")
+    timeout: int = Field(default=600, ge=1, description="Seconds before the command is killed")
+
+    model_config = {"extra": "forbid"}
+
+
+class BackupHooks(BaseModel):
+    """Commands run around a stack's backup and after its restore."""
+
+    before_backup: list[BackupHook] = Field(default_factory=list)
+    after_backup: list[BackupHook] = Field(default_factory=list)
+    after_restore: list[BackupHook] = Field(default_factory=list)
+
+    model_config = {"extra": "forbid"}
+
+
+class StackBackupConfig(BaseModel):
+    """Backup settings of a stack: one strategy per named volume, plus hooks."""
+
+    volumes: dict[str, VolumeBackup] = Field(default_factory=dict)
+    hooks: BackupHooks = Field(default_factory=BackupHooks)
+    exclude_volumes: list[str] = Field(
+        default_factory=list,
+        description="Deprecated: same as assigning 'skip' to each listed volume",
+    )
+
+    @field_validator("volumes", mode="before")
+    @classmethod
+    def expand_shorthand(cls, v: Any) -> Any:
+        """Accept `volume: live` as shorthand for `volume: {strategy: live}`."""
+        if isinstance(v, dict):
+            return {
+                name: {"strategy": spec} if isinstance(spec, str) else spec
+                for name, spec in v.items()
+            }
+        return v
+
+    @model_validator(mode="after")
+    def merge_excluded(self) -> "StackBackupConfig":
+        """Fold the deprecated exclude list into per-volume strategies."""
+        for name in self.exclude_volumes:
+            existing = self.volumes.get(name)
+            if existing is not None and existing.strategy != "skip":
+                raise ValueError(
+                    f"volume '{name}' is listed in exclude_volumes but assigned "
+                    f"'{existing.strategy}' under volumes"
+                )
+            self.volumes[name] = VolumeBackup(strategy="skip")
+        return self
+
+    model_config = {"extra": "forbid"}
 
 
 class StackConfig(BaseModel):
@@ -108,7 +210,10 @@ class StackConfig(BaseModel):
     compose_file_path: str = "./docker-compose.yml"
     public: list[PublicEndpoint] = Field(default_factory=list)
     env: EnvConfig | None = None
-    backup: BackupExcludeConfig = Field(default_factory=BackupExcludeConfig)
+    backup: StackBackupConfig | Literal[False] | None = Field(
+        default=None,
+        description="Per-volume backup strategies, or false to back up nothing from this stack",
+    )
 
     @field_validator("name")
     @classmethod

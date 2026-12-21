@@ -1,22 +1,17 @@
 {
   "$defs": {
     "BackupConfig": {
+      "additionalProperties": false,
       "description": "S3 backup configuration.",
       "properties": {
         "password": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "GPG passphrase for backup encryption; omit to upload archives unencrypted",
-          "title": "Password"
+          "description": "Encryption password of the backup repository; without it backups cannot be read",
+          "minLength": 1,
+          "title": "Password",
+          "type": "string"
         },
         "s3_endpoint": {
+          "description": "S3 endpoint host; https is assumed unless a scheme is given",
           "title": "S3 Endpoint",
           "type": "string"
         },
@@ -32,6 +27,18 @@
           "title": "S3 Secret Key",
           "type": "string"
         },
+        "schedule": {
+          "default": "0 2 * * *",
+          "description": "When scheduled backups run, as a 5-field cron expression",
+          "title": "Schedule",
+          "type": "string"
+        },
+        "retention": {
+          "$ref": "#/$defs/RetentionConfig"
+        },
+        "notify": {
+          "$ref": "#/$defs/NotifyConfig"
+        },
         "temp_dir": {
           "anyOf": [
             {
@@ -42,11 +49,12 @@
             }
           ],
           "default": null,
-          "description": "Host path to use as backup scratch space instead of the container's /tmp",
+          "description": "Host path used as scratch space when restoring a legacy tar backup",
           "title": "Temp Dir"
         }
       },
       "required": [
+        "password",
         "s3_endpoint",
         "s3_bucket",
         "s3_access_key",
@@ -97,6 +105,76 @@
         }
       },
       "title": "LogRotationConfig",
+      "type": "object"
+    },
+    "NotifyConfig": {
+      "additionalProperties": false,
+      "description": "Where backup results are reported.",
+      "properties": {
+        "on_failure": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "URL that receives an HTTP POST with a plain-text message when a run fails",
+          "title": "On Failure"
+        },
+        "heartbeat": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "URL requested with HTTP GET after every fully successful run",
+          "title": "Heartbeat"
+        }
+      },
+      "title": "NotifyConfig",
+      "type": "object"
+    },
+    "RetentionConfig": {
+      "additionalProperties": false,
+      "description": "How many past backups of each stack are kept.",
+      "properties": {
+        "last": {
+          "default": 3,
+          "description": "Most recent backups to keep regardless of their age",
+          "minimum": 1,
+          "title": "Last",
+          "type": "integer"
+        },
+        "daily": {
+          "default": 7,
+          "description": "Most recent days to keep a backup for",
+          "minimum": 0,
+          "title": "Daily",
+          "type": "integer"
+        },
+        "weekly": {
+          "default": 8,
+          "description": "Most recent weeks to keep a backup for",
+          "minimum": 0,
+          "title": "Weekly",
+          "type": "integer"
+        },
+        "monthly": {
+          "default": 24,
+          "description": "Most recent months to keep a backup for",
+          "minimum": 0,
+          "title": "Monthly",
+          "type": "integer"
+        }
+      },
+      "title": "RetentionConfig",
       "type": "object"
     },
     "SystemServicesConfig": {

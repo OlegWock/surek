@@ -8,3 +8,9 @@ public:
   - domain: git.<root>
     target: gitea:3000
 
+backup:
+  volumes:
+    gitea_data: live
+    postgres_data:
+      strategy: postgres
+      user: gitea

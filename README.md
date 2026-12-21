@@ -2,12 +2,12 @@
 
 Surek is a Docker Compose orchestration tool for self-hosted services.
 
-It manages Caddy reverse proxy for your containers with automatic HTTPS, backs up Docker volumes to S3-compatible storage, and includes Portainer and Netdata for container management and server monitoring.
+It manages Caddy reverse proxy for your containers with automatic HTTPS, backs up your stacks to S3-compatible storage, and includes Portainer and Netdata for container management and server monitoring.
 
 ## Features
 
 - **Reverse proxy**: Automatic Caddy configuration with Let's Encrypt HTTPS
-- **Volume backups**: Scheduled backups to S3-compatible storage with optional encryption
+- **Backups**: Nightly, incremental, encrypted backups to S3-compatible storage, with database-aware strategies and per-stack restore
 - **Shared networking**: All stacks on a common network for easy inter-service communication
 - **Interactive TUI**: Terminal UI for managing stacks and backups
 - **GitHub integration**: Pull stacks from public or private repositories
@@ -52,7 +52,7 @@ Restart your shell after installation.
 
 Surek acts as a layer on top of Docker Compose. Main entity in Surek is "stack". Stack is a collection of related services. Each stack lives in its own directory under `stacks/`.
 
-Minimally, stack consist of config file `surek.stack.yml` which describes where files should be pulled from (GitHub or local filesystem), which services should be exposed and on which subdomains, what volumes should be included or excluded in backup.
+Minimally, stack consist of config file `surek.stack.yml` which describes where files should be pulled from (GitHub or local filesystem), which services should be exposed and on which subdomains, and how each of its volumes is backed up.
 
 Another important piece is `docker-compose.yml`. If you're pulling project from GitHub and it already has `docker-compose.yml` in the repository (and you're happy with configuration in it), you can use it. Surek allows you to pass environment variables to containers directly in stack config, but if you need bigger customization you'll need to write your own `docker-compose.yml`.
 
@@ -67,7 +67,7 @@ Surek includes a special **system stack** that provides core infrastructure:
 - **Caddy** - Reverse proxy with automatic HTTPS
 - **Portainer** - Web UI for container management (optional)
 - **Netdata** - Server monitoring dashboard (optional)
-- **Backup** - Scheduled volume backups to S3 (if configured)
+- **Backup** - Runs the scheduled backups to S3 (if configured)
 
 You'll need to start the system stack before deploying your own stacks.
 
@@ -138,16 +138,24 @@ root_domain: example.com
 # Required: Default auth in "user:password" format
 default_auth: admin:${SUREK_PASSWORD}
 
-# Optional: S3 backup configuration
+# Optional: S3 backup configuration (see "Backups" below)
 backup:
-  # Optional: GPG password; omit to upload backups unencrypted
+  # Required: encrypts the backups. Keep a copy somewhere other than this server.
   password: ${BACKUP_PASSWORD}
   s3_endpoint: s3.example.com
   s3_bucket: my-backups
   s3_access_key: ${AWS_ACCESS_KEY}
   s3_secret_key: ${AWS_SECRET_KEY}
-  # Optional: scratch space for backup and restore features (absolute path)
-  temp_dir: /mnt/backup-tmp
+  # Optional, shown with defaults
+  schedule: "0 2 * * *"   # cron expression, server local time
+  retention:
+    last: 3               # most recent backups, whatever their age
+    daily: 7
+    weekly: 8
+    monthly: 24
+  notify:
+    on_failure: https://ntfy.sh/my-topic        # HTTP POST with a text message
+    heartbeat: https://hc-ping.com/<uuid>       # HTTP GET after each fully successful run
 
 # Optional: GitHub access for private repos
 github:
@@ -195,10 +203,12 @@ env:
     myapp:
       - DATABASE_URL=postgres://...
 
-# Backup settings
+# Backup settings: one strategy per named volume (see "Backups" below)
 backup:
-  exclude_volumes:
-    - cache_data
+  volumes:
+    uploads: live
+    pgdata: postgres
+    cache_data: skip
 ```
 
 ## Commands
@@ -221,11 +231,122 @@ backup:
 | `surek reset <stack>` | Stop stack and delete all its data |
 | `surek prune` | Remove unused Docker resources |
 | `surek prune --volumes` | Also remove unused volumes |
-| `surek backup list` | List all backups |
-| `surek backup run` | Trigger immediate backup |
-| `surek backup restore` | Restore from backup |
+| `surek backup plan [stack]` | Show how each volume would be backed up, without running anything |
+| `surek backup run [stack]` | Back up now (all stacks if none is named) |
+| `surek backup list [stack]` | List backups |
+| `surek backup restore <stack>` | Restore a stack's volumes in place (`--at`, `--volume`, `--yes`) |
+| `surek backup export <stack> --to <dir>` | Write a backup's files and dumps to a directory |
+| `surek backup check` | Verify the integrity of the backup repository |
 
 **Note:** The `system` stack name is reserved for Surek's system containers (Caddy, Portainer, Netdata, Backup). Use `surek start system`, `surek stop system`, etc.
+
+## Backups
+
+With a `backup` section in `surek.yml`, Surek backs up every stack on a schedule (02:00 server time by default) into the S3 bucket. Backups are incremental and deduplicated, so a nightly run uploads only what changed, and they are encrypted with `backup.password`. Each stack is backed up and restored on its own.
+
+**Keep the password somewhere other than the server.** Without it the backups cannot be read by anyone, including you.
+
+### Strategies
+
+Copying the files of a running database gives a backup that may not start. So each named volume gets a strategy that says how to capture it safely:
+
+| Strategy | What happens | Use for |
+|----------|--------------|---------|
+| `live` | Files are copied while the services keep running | Uploads, media, config: files that are written once and not modified in place |
+| `offline` | Services using the volume are stopped, the files are copied, the services are started again | Embedded databases (SQLite and similar) and anything else that is only consistent when stopped |
+| `postgres` | `pg_dumpall` runs in the database container and its output is stored | PostgreSQL |
+| `mysql` | `mysqldump --all-databases` runs in the container | MySQL |
+| `mariadb` | `mariadb-dump --all-databases` runs in the container | MariaDB |
+| `custom` | Your own dump and restore commands | Any other database |
+| `skip` | Not backed up | Caches, anything that can be regenerated |
+
+```yaml
+backup:
+  volumes:
+    uploads: live
+    app_state: offline
+    redis_data: skip
+    pgdata: postgres
+    # Options, all optional for the database presets:
+    other_db:
+      strategy: postgres
+      service: db        # needed only when several services mount the volume
+      user: app          # database superuser; defaults to $POSTGRES_USER
+```
+
+When backups are configured, every named volume must be listed: `surek deploy` refuses a stack with an unassigned volume and suggests a strategy for it. A stack with nothing worth keeping can say `backup: false`. Without a `backup` section in `surek.yml` none of this is enforced.
+
+The database presets take credentials from the environment the container already has (`POSTGRES_USER`, `MYSQL_ROOT_PASSWORD`, `MARIADB_ROOT_PASSWORD`). If the stack is stopped when a backup runs, a database volume is copied as files instead, which is safe because nothing is writing to it.
+
+`offline` causes a short downtime every night for the services using the volume: as long as copying the changed files takes, usually seconds.
+
+### Custom dumps
+
+`custom` covers anything that can write a dump to stdout and load one from stdin. Commands run inside the service's container, without a shell unless you start one:
+
+```yaml
+backup:
+  volumes:
+    mongo_data:
+      strategy: custom
+      service: mongo
+      dump: [sh, -c, 'mongodump --archive -u root -p "$MONGO_INITDB_ROOT_PASSWORD"']
+      restore: [sh, -c, 'mongorestore --archive --drop -u root -p "$MONGO_INITDB_ROOT_PASSWORD"']
+      ready: [mongosh, --quiet, --eval, 'db.runCommand({ping: 1})']   # optional
+```
+
+A dump that exits non-zero is discarded and the backup is marked failed. On restore the volume is emptied, the service is started on its own, `ready` is polled until it succeeds (the container's healthcheck is used if there is no `ready`), and the dump is piped into `restore`.
+
+Write container variables as `$VAR`, without braces: `${VAR}` in a stack config is expanded by Surek from the environment of the machine running it.
+
+### Hooks
+
+Commands to run in a stack's containers around a backup or after a restore:
+
+```yaml
+backup:
+  hooks:
+    before_backup:
+      - service: app
+        command: [app-cli, maintenance, "on"]
+    after_backup:          # runs even if the backup failed
+      - service: app
+        command: [app-cli, maintenance, "off"]
+    after_restore:
+      - service: app
+        command: [app-cli, reindex]
+        timeout: 1800      # seconds, default 600
+        user: www-data     # optional
+```
+
+If a `before_backup` hook fails, the stack is not backed up in that run.
+
+### Restoring
+
+```bash
+surek backup list my-app                     # what is there
+surek backup restore my-app                  # latest successful backup
+surek backup restore my-app --at 2026-12-14  # last backup taken up to that day
+surek backup restore my-app --at 20261214T020003Z --volume uploads
+```
+
+A restore stops the stack, replaces the data of its backed-up volumes, starts the stack and runs the `after_restore` hooks. It works in place: only files that differ from the backup are rewritten, so it is fast and needs no spare disk space, but **the current data is gone afterwards**. If you may want it back, run `surek backup run my-app` first. Volumes marked `skip` are left alone.
+
+If a restore fails, the stack is left stopped so that nothing runs on half-restored data; a database volume whose dump could not be loaded is put back the way it was.
+
+To look at a backup without touching the stack, use `surek backup export my-app --to ./somewhere`. It writes the files of each volume, the raw database dumps and the stack's config as they were at backup time.
+
+### Recovering on a new machine
+
+The repository in the bucket is self-contained. On a fresh server: install Surek, restore `surek.yml` (with the same `backup` section) and your `stacks/` directory, run `surek start system`, then for each stack `surek deploy <stack>` followed by `surek backup restore <stack>`.
+
+### What else to know
+
+- Each stack keeps its 3 most recent backups, plus one per day for 7 days, one per week for 8 weeks and one per month for 24 months (`backup.retention`). Space is reclaimed weekly, and the repository is verified weekly; `surek backup check` does that on demand.
+- `surek status` shows each stack's last backup, in red if it failed. For anything unattended, set `notify.on_failure` (works with [ntfy](https://ntfy.sh) and anything else that accepts a POST) and `notify.heartbeat` (for a dead man's switch such as healthchecks.io, which also catches the case where backups stop running at all).
+- The repository lives under `surek-repository/` in the bucket and is a standard [restic](https://restic.net) repository. It can be read with plain `restic` and the backup password, without Surek.
+- The first backup uploads everything and can take long; an `offline` volume keeps its services stopped for that long once.
+- A database dump is stored whole whenever rows were changed all over the table, so heavily updated databases grow the repository more than append-mostly ones.
 
 ## Template Variables
 
@@ -254,14 +375,15 @@ project/
 │       └── docker-compose.yml
 └── surek-data/            # Generated (add to .gitignore)
     ├── projects/          # Deployed stack files
-    └── volumes/           # Bound volumes for backup
+    ├── volumes/           # Data of every named volume: volumes/<stack>/<volume>
+    └── backup/            # Backup plans, last-run state, local cache
 ```
 
 ## Writing Compose Files
 
 When writing Docker Compose files for Surek:
 
-1. **Use named volumes**: Surek can reliably backup only named volumes without additional configuration (like custom driver). Bind mounts or volumes with custom configuration will still work, but won't be backed up.
+1. **Use named volumes**: Surek stores every named volume under `surek-data/volumes/<stack>/<volume>` and backs it up according to the strategy you give it. Bind mounts written directly in the compose file, and volumes with their own driver or options, still work but are not backed up.
 
 2. **Unique service names**: since all stacks share same network, each of services in your `docker-compose.yml` have to have unique name. For example, if you have two separate web apps both of which use Postgres, and you want to use separate Postgres instance for each, you have to give each of them unique name, they can't both be `postgres`. You can name them something like `postgres-foo` and `postgres-bar`.
 
@@ -275,9 +397,18 @@ See the [example-stacks](example-stacks/) folder for sample configurations.
 
 For AI assistants, run `surek --help-llm` to get complete documentation.
 
-## Backward Compatibility
+## Upgrading from v2
 
-Surek v2 is fully backward compatible with v1 configuration files. All existing `surek.yml` and `surek.stack.yml` files work without modification. Source code for v1 can be found in `v1` branch.
+Surek v3 replaces the backup system, and that is the one breaking change. `surek.yml` keeps its `backup` keys, except that `password` is now required. Before deploying with v3:
+
+1. Give every named volume of every stack a strategy (`surek backup plan` lists what is missing). `backup.exclude_volumes` is still read and means `skip`.
+2. Run `surek start system` to replace the backup container, then `surek deploy <stack>` for each stack.
+
+Volumes that were listed in `exclude_volumes` used to stay in Docker's own storage. On the first deploy with v3 their data is moved to `surek-data/volumes/<stack>/<volume>` and the Docker volume is removed; make sure the disk holding `surek-data` has room for them.
+
+Archives written by v2 stay in the bucket untouched. `surek backup list --legacy` lists them and `surek backup restore --legacy` restores from one. Nothing deletes them any more, so remove them once the new backups cover the period you care about.
+
+Source code for v1 can be found in the `v1` branch.
 
 ## Development
 
@@ -296,6 +427,13 @@ uv run mypy src/surek
 
 # Linting
 uv run ruff check src/surek
+
+# Unit tests
+uv run pytest
+
+# Integration tests: real backups and restores against a throwaway Docker daemon
+# (Docker-in-Docker, so nothing on your machine is touched)
+tests/integration/run.sh
 ```
 
 ### Publishing to PyPI

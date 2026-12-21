@@ -39,16 +39,13 @@ services:
       - /var/log:/host/var/log:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
 
+  # Built from the installed Surek sources; see surek.backup.image
   backup:
-    image: offen/docker-volume-backup:latest
+    build: ./runner
     restart: unless-stopped
     volumes:
-      - ../../volumes:/backup:ro
-      - ./backup-daily.env:/etc/dockervolumebackup/conf.d/backup-daily.env
-      - ./backup-weekly.env:/etc/dockervolumebackup/conf.d/backup-weekly.env
-      - ./backup-monthly.env:/etc/dockervolumebackup/conf.d/backup-monthly.env
-      - ./backup-manual.env:/etc/dockervolumebackup/conf.d/backup-manual.env
-      - /etc/timezone:/etc/timezone:ro
+      - ../..:/surek-data
+      - /var/run/docker.sock:/var/run/docker.sock
       - /etc/localtime:/etc/localtime:ro
 
 volumes:

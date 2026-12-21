@@ -7,23 +7,29 @@ from surek.models.config import (
     SystemServicesConfig,
 )
 from surek.models.stack import (
-    BackupExcludeConfig,
+    BackupHook,
+    BackupHooks,
     EnvConfig,
     GitHubSource,
     LocalSource,
     PublicEndpoint,
+    StackBackupConfig,
     StackConfig,
+    VolumeBackup,
 )
 
 __all__ = [
     "BackupConfig",
-    "BackupExcludeConfig",
+    "BackupHook",
+    "BackupHooks",
     "EnvConfig",
     "GitHubConfig",
     "GitHubSource",
     "LocalSource",
     "PublicEndpoint",
+    "StackBackupConfig",
     "StackConfig",
     "SurekConfig",
     "SystemServicesConfig",
+    "VolumeBackup",
 ]
