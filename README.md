@@ -228,7 +228,8 @@ backup:
 | `surek info <stack>` | Show detailed stack information |
 | `surek logs <stack> [service]` | View stack logs (`-f` to follow) |
 | `surek validate <path>` | Validate a stack config |
-| `surek reset <stack>` | Stop stack and delete all its data |
+| `surek reset <stack>` | Delete a stack's containers and all its data; it can be deployed again |
+| `surek remove <stack>` | Remove a stack from the host for good: containers, data, images and files |
 | `surek prune` | Remove unused Docker resources |
 | `surek prune --volumes` | Also remove unused volumes |
 | `surek backup plan [stack]` | Show how each volume would be backed up, without running anything |

@@ -178,6 +178,42 @@ def remove_backup_plan(stack_name: str) -> None:
         remove_managed_path(definition)
 
 
+def teardown_stack(stack_name: str, remove_images: bool = False) -> None:
+    """Remove what Docker holds for a stack: its containers, networks and volumes.
+
+    Goes by the labels Compose puts on everything it creates instead of by a compose
+    file, so it also clears what is left of a stack whose project files are gone.
+    Images that another stack still uses are kept by Docker.
+    """
+    command = ["docker", "compose", "--project-name", stack_name, "down"]
+    command += ["--volumes", "--remove-orphans"]
+    if remove_images:
+        command += ["--rmi", "all"]
+    run_command(command, capture_output=True, silent=True)
+
+
+def delete_stack_data(stack_name: str, remove_images: bool = False) -> None:
+    """Delete a deployed stack from the host: containers, volume data and project files.
+
+    Backups already taken stay in the repository.
+    """
+    teardown_stack(stack_name, remove_images=remove_images)
+
+    # Volumes first: they are the part that can fail, and leaving the project
+    # directory behind keeps the stack redeployable if they do.
+    volumes_dir = get_stack_volumes_dir(stack_name)
+    if volumes_dir.exists():
+        console.print(f"Removing {volumes_dir}...")
+        remove_managed_path(volumes_dir)
+
+    project_dir = get_stack_project_dir(stack_name)
+    if project_dir.exists():
+        console.print(f"Removing {project_dir}...")
+        remove_managed_path(project_dir)
+
+    remove_backup_plan(stack_name)
+
+
 def deploy_system_stack(surek_config: SurekConfig) -> None:
     """Deploy the system stack.
 

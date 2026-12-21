@@ -72,6 +72,17 @@ def save_cached_commit(stack_name: str, commit: str) -> None:
     cache_file.write_text(json.dumps(cache, indent=2))
 
 
+def forget_cached_commit(stack_name: str) -> None:
+    """Drop the cached commit of a stack, so its next deploy downloads the source again."""
+    cache_file = get_cache_file()
+    try:
+        cache = json.loads(cache_file.read_text())
+    except (json.JSONDecodeError, OSError):
+        return
+    if cache.pop(stack_name, None) is not None:
+        cache_file.write_text(json.dumps(cache, indent=2))
+
+
 def get_latest_commit(source: GitHubSource, config: SurekConfig) -> str:
     """Get the latest commit hash from GitHub.
 

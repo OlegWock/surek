@@ -486,7 +486,8 @@ surek validate <path_to_surek.stack.yml>
 
 #### `surek reset <stack>`
 
-Reset a stack by stopping it and deleting all data.
+Return a stack to its undeployed state by deleting its containers and all its data. The
+stack can be deployed again afterwards and starts empty.
 
 ```bash
 surek reset <stack_name> [--force/-f]
@@ -501,7 +502,8 @@ surek reset <stack_name> [--force/-f]
 | `--force`, `-f` | Skip confirmation prompt |
 
 **What it does:**
-1. Stops all containers (with `docker compose stop`)
+1. Removes the stack's containers, networks and Docker volumes (`docker compose down
+   --volumes`). Images are kept, so a redeploy does not rebuild or pull them.
 2. Removes volume data (`surek-data/volumes/<stack>/`)
 3. Removes project directory (`surek-data/projects/<stack>/`)
 4. Removes the stack's backup plan, so scheduled runs stop backing it up.
@@ -512,6 +514,38 @@ directly. Where that happens it removes the path through a short-lived `alpine:3
 instead, since the Docker daemon runs as root. No `sudo` is needed, and this is not extra
 privilege — access to the Docker socket is already root-equivalent. The same applies to
 `surek prune --volumes`.
+
+**WARNING**: This deletes all data and cannot be undone
+
+#### `surek remove <stack>`
+
+Remove a stack from the host for good. Use it when a service is retired; use `reset` to
+start a stack over.
+
+```bash
+surek remove <stack_name> [--force/-f]
+```
+
+| Argument | Description |
+|----------|-------------|
+| `stack_name` | Name of the stack to remove. The system stack cannot be removed. |
+
+| Option | Description |
+|--------|-------------|
+| `--force`, `-f` | Skip confirmation prompt |
+
+**What it does:** everything `surek reset` does, and also:
+1. Removes the stack's images, both built and pulled. An image that a container of
+   another stack still uses is kept.
+2. Forgets the cached commit of a GitHub source.
+
+**What it leaves:**
+- **Backups already taken** stay in the backup repository.
+- **The stack's folder in `stacks/`** is not touched. Delete it (and commit that, if the
+  instance is in git) to drop the stack from `surek status` and the other commands.
+
+The folder may already be gone: `surek remove <name>` also works for a stack that only
+has leftovers under `surek-data/` (project files, volume data or a backup plan).
 
 **WARNING**: This deletes all data and cannot be undone
 
@@ -1312,8 +1346,8 @@ progress, and vice versa `surek backup run` exits with code 2.
 - **`surek` CLI:** resolves stack configs into plans at deploy time and asks the backup
   container to act (`docker exec`). `backup restore` stops and starts the stack itself.
 - **`surek-data/backup/`:** `plans/<stack>.json` (what to back up and how, written by
-  `surek deploy`, removed by `surek reset`), `definitions/<stack>/` (config files stored
-  with each backup), `state.json` (result of the last run per stack), `cache/` (local
+  `surek deploy`, removed by `surek reset` and `surek remove`), `definitions/<stack>/` (config
+  files stored with each backup), `state.json` (result of the last run per stack), `cache/` (local
   repository cache, safe to delete), `lock`.
 - **Repository:** `<bucket>/surek-repository/`, a standard restic repository. It can be
   read without Surek: `restic -r s3:https://<endpoint>/<bucket>/surek-repository snapshots`
@@ -1323,7 +1357,7 @@ progress, and vice versa `surek backup run` exits with code 2.
 
 Because plans are written at deploy time, a change to a stack's `backup` section takes
 effect at the next `surek deploy <stack>`. Stacks that were never deployed, or were
-removed with `surek reset`, are not backed up.
+removed with `surek reset` or `surek remove`, are not backed up.
 
 ### Disaster recovery
 
@@ -1403,18 +1437,28 @@ def stop_stack(config, silent=False):
     run_docker_compose(compose_file, project_dir, "stop", silent=silent)
 ```
 
-### `reset` Command
+### `reset` and `remove` Commands
 
 ```python
+def delete_stack_data(stack_name, remove_images=False):
+    # 1. Remove containers, networks and Docker volumes. Found by Compose's project
+    #    label, so this works even when the project directory is already gone.
+    run(["docker", "compose", "--project-name", stack_name, "down",
+         "--volumes", "--remove-orphans"] + (["--rmi", "all"] if remove_images else []))
+
+    # 2. Remove volume data, then the project directory
+    remove_managed_path(volumes_dir)
+    remove_managed_path(project_dir)
+
+    # 3. Remove the backup plan (backups already taken are kept)
+    remove_backup_plan(stack_name)
+
 def reset(stack_name, force=False):
-    # 1. Stop containers
-    stop_stack(config, silent=True)
+    delete_stack_data(config.name)
 
-    # 2. Remove project directory
-    shutil.rmtree(project_dir)
-
-    # 3. Remove volumes directory
-    shutil.rmtree(volumes_dir)
+def remove(stack_name, force=False):
+    delete_stack_data(name, remove_images=True)
+    forget_cached_commit(name)
 ```
 
 ### `prune` Command
@@ -1544,7 +1588,8 @@ surek backup restore myapp   # If it went wrong
 
 **Cleanup:**
 ```bash
-surek reset myapp            # Remove stack and data
+surek reset myapp            # Delete containers and data, keep the stack deployable
+surek remove myapp           # Retire the stack: also delete its images
 surek prune --volumes        # Clean unused resources
 ```
 

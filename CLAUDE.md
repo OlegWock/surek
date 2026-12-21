@@ -34,7 +34,7 @@ A typical user journey from idea to deployed service:
 4. **Start system**: `surek start system` launches Caddy (reverse proxy), Portainer, and Netdata
 5. **Deploy stack**: `surek deploy <stack>` pulls sources, transforms compose file, and starts containers
 6. **Manage**: Use `surek status`, `surek logs`, `surek info` for monitoring; `surek backup` for backups
-7. **Stop/Reset**: `surek stop <stack>` stops containers (`surek start <stack>` to start again); `surek reset <stack>` stops and deletes all data like volumes and project files (will require redeploy to start stack again).
+7. **Stop/Reset**: `surek stop <stack>` stops containers (`surek start <stack>` to start again); `surek reset <stack>` deletes the stack's containers and all data like volumes and project files (will require redeploy to start stack again); `surek remove <stack>` also deletes its images, for retiring a stack.
 
 ### CLI vs TUI
 

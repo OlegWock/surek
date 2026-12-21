@@ -31,6 +31,7 @@ app.command(name="info")(stack.info)
 app.command(name="logs")(stack.logs)
 app.command(name="validate")(stack.validate)
 app.command(name="reset")(stack.reset)
+app.command(name="remove")(stack.remove)
 app.command(name="prune")(stack.prune)
 
 

@@ -1,7 +1,7 @@
 """Stack management commands."""
 
-import contextlib
 import json
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
@@ -13,13 +13,14 @@ from rich.prompt import Confirm
 from rich.table import Table
 
 from surek.backup.client import read_state
+from surek.backup.plan import plan_path
 from surek.backup.resolve import resolve_plan
 from surek.core.compose import read_compose_file
 from surek.core.config import load_config, load_stack_config
 from surek.core.deploy import (
+    delete_stack_data,
     deploy_stack,
     deploy_system_stack,
-    remove_backup_plan,
     start_stack,
     stop_stack,
 )
@@ -30,16 +31,23 @@ from surek.core.docker import (
     remove_managed_path,
     run_docker_compose,
 )
+from surek.core.github import forget_cached_commit
 from surek.core.stacks import (
     RESERVED_STACK_NAMES,
     SYSTEM_STACK_NAME,
     get_available_stacks,
     get_stack_by_name,
+    get_stack_source_dir,
 )
 from surek.exceptions import StackConfigError, SurekError
 from surek.models.stack import StackConfig
 from surek.utils.logging import format_bytes, run_command
-from surek.utils.paths import get_data_dir, get_stack_project_dir, get_system_dir
+from surek.utils.paths import (
+    get_data_dir,
+    get_stack_project_dir,
+    get_stack_volumes_dir,
+    get_system_dir,
+)
 
 console = Console()
 
@@ -624,7 +632,7 @@ def reset(
     ),
     force: bool = typer.Option(False, "--force", "-f", help="Skip confirmation prompt"),
 ) -> None:
-    """Reset a stack by stopping it, removing volumes, and cleaning up files."""
+    """Reset a stack to its undeployed state: remove its containers, volumes and files."""
     try:
         if _is_system_stack(stack_name):
             system_dir = get_system_dir()
@@ -638,11 +646,11 @@ def reset(
             display_name = config.name
 
         project_dir = get_stack_project_dir(config.name)
-        volumes_dir = get_data_dir() / "volumes" / config.name
+        volumes_dir = get_stack_volumes_dir(config.name)
 
         console.print(f"\n[bold]Reset stack:[/bold] {display_name}")
         console.print("\nThis will:")
-        console.print("  • Stop all containers")
+        console.print("  • Remove its containers, networks and Docker volumes")
         console.print(f"  • Remove project files: {project_dir}")
         if volumes_dir.exists():
             console.print(f"  • [red]Delete all volume data:[/red] {volumes_dir}")
@@ -653,25 +661,84 @@ def reset(
             console.print("[dim]Aborted[/dim]")
             raise typer.Exit(0)
 
-        # Stop the stack
-        console.print("\nStopping containers...")
-        with contextlib.suppress(SurekError):
-            stop_stack(config, silent=True)
-
-        # Volumes first: they are the part that can fail, and leaving the project
-        # directory behind keeps the stack redeployable if they do.
-        if volumes_dir.exists():
-            console.print(f"Removing {volumes_dir}...")
-            remove_managed_path(volumes_dir)
-
-        if project_dir.exists():
-            console.print(f"Removing {project_dir}...")
-            remove_managed_path(project_dir)
-
-        remove_backup_plan(config.name)
+        console.print("\nRemoving containers...")
+        delete_stack_data(config.name)
 
         console.print(f"\n[green]✓[/green] Stack '{display_name}' has been reset")
         console.print(f"  Run 'surek deploy {display_name}' to redeploy")
+
+    except SurekError as e:
+        console.print(f"[red]Error:[/red] {e}")
+        raise typer.Exit(1) from None
+
+
+def _stack_to_remove(stack_name: str) -> tuple[str, Path | None]:
+    """Resolve the stack to remove to its name and, if it still has one, its folder.
+
+    A stack whose definition was deleted first still has data on the host, and
+    removing it is the only way to clean that up.
+    """
+    try:
+        stack = get_stack_by_name(stack_name)
+    except SurekError:
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", stack_name):
+            raise
+        leftovers = (
+            get_stack_project_dir(stack_name),
+            get_stack_volumes_dir(stack_name),
+            plan_path(get_data_dir(), stack_name),
+        )
+        if not any(path.exists() for path in leftovers):
+            raise
+        return stack_name, None
+    if not stack.config:
+        raise SurekError("Invalid stack config")
+    return stack.config.name, get_stack_source_dir(stack)
+
+
+def remove(
+    stack_name: str = typer.Argument(
+        ..., help="Name of the stack to remove", autocompletion=_complete_stack_name
+    ),
+    force: bool = typer.Option(False, "--force", "-f", help="Skip confirmation prompt"),
+) -> None:
+    """Remove a stack from this host: containers, volumes, images and files."""
+    try:
+        if _is_system_stack(stack_name):
+            raise SurekError(
+                "The system stack cannot be removed. Use 'surek stop system' or "
+                "'surek reset system'."
+            )
+        name, definition = _stack_to_remove(stack_name)
+        project_dir = get_stack_project_dir(name)
+        volumes_dir = get_stack_volumes_dir(name)
+
+        console.print(f"\n[bold]Remove stack:[/bold] {name}")
+        console.print("\nThis will:")
+        console.print("  • Remove its containers, networks and Docker volumes")
+        console.print("  • Remove its images, unless another stack uses them")
+        if project_dir.exists():
+            console.print(f"  • Remove project files: {project_dir}")
+        if volumes_dir.exists():
+            console.print(f"  • [red]Delete all volume data:[/red] {volumes_dir}")
+
+        if not force and not Confirm.ask(
+            "\n[yellow]Are you sure? This cannot be undone.[/yellow]", default=False
+        ):
+            console.print("[dim]Aborted[/dim]")
+            raise typer.Exit(0)
+
+        console.print("\nRemoving containers and images...")
+        delete_stack_data(name, remove_images=True)
+        forget_cached_commit(name)
+
+        console.print(f"\n[green]✓[/green] Stack '{name}' has been removed from this host")
+        console.print("  Backups already taken are kept in the backup repository.")
+        if definition:
+            console.print(
+                f"  Its definition is still in {definition}; delete that folder to drop "
+                "the stack for good."
+            )
 
     except SurekError as e:
         console.print(f"[red]Error:[/red] {e}")
